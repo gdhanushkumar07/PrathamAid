@@ -1,0 +1,30 @@
+version: "1.0.0"
+note: "Negation patterns. Per FR-RF-06, ambiguous negation still fires the flag as a safe default."
+
+prefixes:
+  - "no "
+  - "denies "
+  - "without "
+  - "not having "
+  - "absent "
+  - "negative for "
+
+suffixes:
+  - " nahi hai"
+  - " nahi"
+  - " nahin"
+  - " ledu"
+  - " లేదు"
+  - " नहीं है"
+  - " नहीं"
+
+ambiguous_markers:
+  - "?"
+  - "maybe"
+  - "possible"
+  - "possibly"
+  - "unsure"
+  - "shayad"
+  - "bahu"
+  - "or "
+  - "history of"

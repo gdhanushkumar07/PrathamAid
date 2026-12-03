@@ -1,0 +1,91 @@
+import { createFileRoute } from '@tanstack/react-router';
+import { useQuery } from '@tanstack/react-query';
+import PageContainer from '@/components/layout/page-container';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { prathamApi } from '@/api/prathamaid';
+import { siteConfig } from '@/config/site';
+import { ROLE_PROFILES, useRoleStore } from '@/stores/role-store';
+
+export const Route = createFileRoute('/dashboard/settings')({
+  head: () => ({
+    meta: [{ title: 'PrathamAid · System Settings' }]
+  }),
+  component: SettingsPage
+});
+
+function SettingsPage() {
+  const { role } = useRoleStore();
+  const profile = ROLE_PROFILES[role];
+
+  const { data: readyz, isError } = useQuery({
+    queryKey: ['prathamaid', 'readyz'],
+    queryFn: prathamApi.getReadyz,
+    refetchInterval: 10000
+  });
+
+  return (
+    <PageContainer
+      pageTitle='System Settings & Readiness'
+      pageDescription='PrathamAid OPD configuration, backend health, and clinical safety thresholds'
+    >
+      <div className='grid grid-cols-1 gap-4 md:grid-cols-2'>
+        <Card>
+          <CardHeader>
+            <CardTitle>Hospital &amp; Active Demo Session</CardTitle>
+            <CardDescription>Synthetic demo mode — no real PHI stored</CardDescription>
+          </CardHeader>
+          <CardContent className='flex flex-col gap-2 text-sm'>
+            <div className='flex justify-between'>
+              <span className='text-muted-foreground'>Facility</span>
+              <span className='font-medium'>{siteConfig.hospitalName}</span>
+            </div>
+            <div className='flex justify-between'>
+              <span className='text-muted-foreground'>Active Shift</span>
+              <span className='font-medium'>{siteConfig.shiftName}</span>
+            </div>
+            <div className='flex justify-between'>
+              <span className='text-muted-foreground'>Demo Role</span>
+              <Badge variant='outline'>{profile.label}</Badge>
+            </div>
+            <div className='flex justify-between'>
+              <span className='text-muted-foreground'>Actor Identity</span>
+              <span className='font-medium'>{profile.actorName}</span>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Backend &amp; Safety Engine Status</CardTitle>
+            <CardDescription>FastAPI + YAML Rules + ML Inference Readiness</CardDescription>
+          </CardHeader>
+          <CardContent className='flex flex-col gap-2 text-sm'>
+            <div className='flex justify-between'>
+              <span className='text-muted-foreground'>API Status</span>
+              {isError ? (
+                <Badge variant='destructive'>Unreachable</Badge>
+              ) : (
+                <Badge variant='outline' className='border-emerald-500/40 text-emerald-600'>
+                  {readyz?.status ?? 'Checking...'}
+                </Badge>
+              )}
+            </div>
+            <div className='flex justify-between'>
+              <span className='text-muted-foreground'>Rules Version</span>
+              <span className='font-mono text-xs'>{readyz?.rules_version ?? '—'}</span>
+            </div>
+            <div className='flex justify-between'>
+              <span className='text-muted-foreground'>Rules Checksum</span>
+              <span className='font-mono text-xs'>{readyz?.rules_checksum ?? '—'}</span>
+            </div>
+            <div className='flex justify-between'>
+              <span className='text-muted-foreground'>Inference Mode</span>
+              <span className='font-mono text-xs'>{readyz?.mode ?? '—'}</span>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </PageContainer>
+  );
+}

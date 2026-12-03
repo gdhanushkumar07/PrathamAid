@@ -1,0 +1,232 @@
+version: "1.0.0"
+effective_from: "2026-12-01"
+note: "Provisional clinical thresholds seeded from PRD Section 5.3. Marked verified: false until validated against the official HC-01 domain primer."
+
+rules:
+  - rule_id: "R-SPO2-02"
+    name: "Critical Hypoxia or Cyanosis"
+    trigger_description: "SpO2 < 85% or cyanosis red flag detected"
+    condition: "(spo2 is not None and spo2 < 85) or has_flag('cyanosis')"
+    min_level: 1
+    age_band: "all"
+    recommended_department: "Emergency Medicine"
+    source_citation: "PRD Section 5.3 (Provisional — verify against domain primer)"
+    owner: "Clinical Safety Lead"
+    status: "active"
+    verified: false
+    positive_test:
+      age_years: 52
+      spo2: 82
+      flags: []
+    negative_test:
+      age_years: 52
+      spo2: 96
+      flags: []
+
+  - rule_id: "R-SPO2-01"
+    name: "Adult Severe Hypoxia"
+    trigger_description: "Adult SpO2 < 90%"
+    condition: "age_years >= 18 and spo2 is not None and spo2 < 90"
+    min_level: 2
+    age_band: "adult"
+    recommended_department: "Emergency Medicine"
+    source_citation: "PRD Section 5.3 (Provisional — verify against domain primer)"
+    owner: "Clinical Safety Lead"
+    status: "active"
+    verified: false
+    positive_test:
+      age_years: 45
+      spo2: 88
+      flags: []
+    negative_test:
+      age_years: 45
+      spo2: 95
+      flags: []
+
+  - rule_id: "R-SEIZ-01"
+    name: "Active Seizure or Unconsciousness"
+    trigger_description: "Active seizure or unconsciousness/unresponsive red flag"
+    condition: "has_flag('seizure') or has_flag('unconsciousness')"
+    min_level: 1
+    age_band: "all"
+    recommended_department: "Emergency Medicine"
+    source_citation: "PRD Section 5.3 (Provisional — verify against domain primer)"
+    owner: "Clinical Safety Lead"
+    status: "active"
+    verified: false
+    positive_test:
+      age_years: 30
+      flags: ["unconsciousness"]
+    negative_test:
+      age_years: 30
+      flags: ["mild_headache"]
+
+  - rule_id: "R-BP-01"
+    name: "Hypotensive Shock with Altered Consciousness"
+    trigger_description: "Systolic BP < 90 mmHg with altered consciousness or fainting"
+    condition: "sbp is not None and sbp < 90 and (has_flag('unconsciousness') or has_flag('elderly_confusion'))"
+    min_level: 1
+    age_band: "all"
+    recommended_department: "Emergency Medicine"
+    source_citation: "PRD Section 5.3 (Provisional — verify against domain primer)"
+    owner: "Clinical Safety Lead"
+    status: "active"
+    verified: false
+    positive_test:
+      age_years: 64
+      sbp: 82
+      flags: ["unconsciousness"]
+    negative_test:
+      age_years: 64
+      sbp: 118
+      flags: []
+
+  - rule_id: "R-CP-01"
+    name: "Acute Coronary / Chest Pain Syndrome"
+    trigger_description: "Chest pain with sweating, radiation, or breathlessness"
+    condition: "has_flag('chest_pain') and (has_flag('breathlessness') or has_flag('diaphoresis_radiation') or (pulse is not None and pulse > 110) or (sbp is not None and sbp < 95))"
+    min_level: 2
+    age_band: "all"
+    recommended_department: "Cardiology"
+    source_citation: "PRD Section 5.3 (Provisional — verify against domain primer)"
+    owner: "Cardiology Triage Lead"
+    status: "active"
+    verified: false
+    positive_test:
+      age_years: 55
+      pulse: 118
+      flags: ["chest_pain", "breathlessness"]
+    negative_test:
+      age_years: 28
+      pulse: 78
+      flags: []
+
+  - rule_id: "R-NEURO-01"
+    name: "Acute Stroke Signs (FAST)"
+    trigger_description: "Face droop, arm weakness, or acute speech difficulty"
+    condition: "has_flag('stroke_signs')"
+    min_level: 2
+    age_band: "all"
+    recommended_department: "Neurology"
+    source_citation: "PRD Section 5.3 (Provisional — verify against domain primer)"
+    owner: "Neurology Lead"
+    status: "active"
+    verified: false
+    positive_test:
+      age_years: 68
+      flags: ["stroke_signs"]
+    negative_test:
+      age_years: 68
+      flags: []
+
+  - rule_id: "R-OB-01"
+    name: "Obstetric Emergency Danger Signs"
+    trigger_description: "Pregnancy with vaginal bleeding or severe abdominal pain"
+    condition: "has_flag('obstetric_danger')"
+    min_level: 2
+    age_band: "all"
+    recommended_department: "OB/GYN"
+    source_citation: "PRD Section 5.3 (Provisional — verify against domain primer)"
+    owner: "OB/GYN Triage Lead"
+    status: "active"
+    verified: false
+    positive_test:
+      age_years: 26
+      flags: ["obstetric_danger"]
+    negative_test:
+      age_years: 26
+      flags: []
+
+  - rule_id: "R-PED-01"
+    name: "Paediatric Danger Signs"
+    trigger_description: "Infant/child (< 5y) not feeding, lethargic, or grunting"
+    condition: "age_years < 5 and has_flag('paediatric_danger')"
+    min_level: 2
+    age_band: "infant"
+    recommended_department: "Pediatrics"
+    source_citation: "PRD Section 5.3 (Provisional — verify against domain primer)"
+    owner: "Pediatrics Lead"
+    status: "active"
+    verified: false
+    positive_test:
+      age_years: 0.5
+      flags: ["paediatric_danger"]
+    negative_test:
+      age_years: 25
+      flags: []
+
+  - rule_id: "R-TEMP-01"
+    name: "Neonatal / Young Infant Fever"
+    trigger_description: "Infant under 3 months (< 0.25y) with fever >= 38.0 C"
+    condition: "age_years <= 0.25 and temp_c is not None and temp_c >= 38.0"
+    min_level: 2
+    age_band: "infant"
+    recommended_department: "Pediatrics"
+    source_citation: "PRD Section 5.3 (Provisional — verify against domain primer)"
+    owner: "Pediatrics Lead"
+    status: "active"
+    verified: false
+    positive_test:
+      age_years: 0.15
+      temp_c: 38.5
+      flags: []
+    negative_test:
+      age_years: 10
+      temp_c: 38.5
+      flags: []
+
+  - rule_id: "R-HR-01"
+    name: "Severe Tachycardia or Bradycardia"
+    trigger_description: "Adult pulse > 140 bpm or < 45 bpm; Child (<12y) pulse > 170 bpm or < 55 bpm"
+    condition: "pulse is not None and ((age_years >= 12 and (pulse > 140 or pulse < 45)) or (age_years < 12 and (pulse > 170 or pulse < 55)))"
+    min_level: 2
+    age_band: "all"
+    recommended_department: "Emergency Medicine"
+    source_citation: "PRD Section 5.3 (Provisional — verify against domain primer)"
+    owner: "Clinical Safety Lead"
+    status: "active"
+    verified: false
+    positive_test:
+      age_years: 42
+      pulse: 152
+      flags: []
+    negative_test:
+      age_years: 42
+      pulse: 84
+      flags: []
+
+  - rule_id: "R-BLEED-01"
+    name: "Severe / Uncontrolled Bleeding"
+    trigger_description: "Active heavy bleeding, hematemesis, or hemorrhagic trauma"
+    condition: "has_flag('severe_bleeding')"
+    min_level: 2
+    age_band: "all"
+    recommended_department: "Emergency Medicine"
+    source_citation: "PRD Section 4.4 (Provisional — verify against domain primer)"
+    owner: "Clinical Safety Lead"
+    status: "active"
+    verified: false
+    positive_test:
+      age_years: 35
+      flags: ["severe_bleeding"]
+    negative_test:
+      age_years: 35
+      flags: []
+
+  - rule_id: "R-ANAPH-01"
+    name: "Severe Allergic Reaction / Anaphylaxis"
+    trigger_description: "Throat swelling, stridor, or anaphylaxis indicators"
+    condition: "has_flag('anaphylaxis')"
+    min_level: 1
+    age_band: "all"
+    recommended_department: "Emergency Medicine"
+    source_citation: "PRD Section 4.4 (Provisional — verify against domain primer)"
+    owner: "Clinical Safety Lead"
+    status: "active"
+    verified: false
+    positive_test:
+      age_years: 29
+      flags: ["anaphylaxis"]
+    negative_test:
+      age_years: 29
+      flags: []

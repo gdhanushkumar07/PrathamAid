@@ -1,0 +1,16 @@
+# Asymmetric cost parameters (single source of truth for decision rule and evaluation)
+# Under-triaging a true emergency costs ~20x over-triaging a non-emergency (PRD Section 8.2)
+version: "1.0.0"
+
+costs:
+  emergency_under_triage_per_level: 20.0
+  non_emergency_over_triage_per_level: 1.0
+  non_emergency_under_triage_per_level: 2.0
+  abstention_cost: 1.0
+
+sensitivity_multipliers:
+  - 10.0
+  - 20.0
+  - 40.0
+
+emergency_threshold_default: 0.0476 # 1 / (1 + 20)

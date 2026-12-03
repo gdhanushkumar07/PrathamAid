@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PrathamAid Safety Rules Schema",
+  "type": "object",
+  "required": ["version", "effective_from", "rules"],
+  "properties": {
+    "version": { "type": "string" },
+    "effective_from": { "type": "string" },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "name",
+          "trigger_description",
+          "condition",
+          "min_level",
+          "age_band",
+          "recommended_department",
+          "source_citation",
+          "owner",
+          "status",
+          "verified",
+          "positive_test",
+          "negative_test"
+        ],
+        "properties": {
+          "rule_id": { "type": "string", "pattern": "^R-[A-Z0-9-]+$" },
+          "name": { "type": "string" },
+          "trigger_description": { "type": "string" },
+          "condition": { "type": "string" },
+          "min_level": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "age_band": { "type": "string", "enum": ["infant", "child", "adult", "elderly", "all"] },
+          "recommended_department": { "type": "string" },
+          "source_citation": { "type": "string" },
+          "owner": { "type": "string" },
+          "status": { "type": "string", "enum": ["active", "draft", "retired"] },
+          "verified": { "type": "boolean" },
+          "positive_test": { "type": "object" },
+          "negative_test": { "type": "object" }
+        }
+      }
+    }
+  }
+}

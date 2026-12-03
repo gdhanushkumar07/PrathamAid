@@ -1,0 +1,28 @@
+# Dependencies & Virtual Environments
+node_modules/
+frontend/node_modules/
+backend/.venv/
+.venv/
+
+# Build & Framework Caches
+frontend/.output/
+frontend/.nitro/
+frontend/.tanstack/
+frontend/dist/
+**/.pytest_cache/
+**/__pycache__/
+*.pyc
+*.pyo
+
+# Local Databases & Artifacts
+backend/prathamaid.db
+*.db
+*.sqlite
+ml/artifacts/*.pkl
+
+# Environment & OS
+.env
+.env.local
+.env.*.local
+.DS_Store
+*.log

@@ -1,0 +1,34 @@
+# Operational thresholds for abstention, queue ageing, and safety alerts
+version: "1.0.0"
+
+abstention:
+  min_confidence: 0.52
+  min_level_margin: 0.08
+  abstention_rate_target_max: 0.12
+
+queue_ageing:
+  level_3_promote_after_minutes: 30
+  level_4_promote_after_minutes: 60
+  level_5_promote_after_minutes: 90
+  # Levels 1 and 2 are NEVER aged down or deprioritized
+
+safety_wait_alerts_minutes:
+  level_1: 5
+  level_2: 15
+  level_3: 45
+  level_4: 90
+  level_5: 120
+
+vitals_ranges:
+  sbp_min: 1
+  sbp_max: 300
+  dbp_min: 1
+  dbp_max: 200
+  pulse_min: 1
+  pulse_max: 250
+  temp_c_min: 30.0
+  temp_c_max: 45.0
+  temp_f_heuristic_min: 85.0
+  temp_f_heuristic_max: 110.0
+  spo2_min: 50.0
+  spo2_max: 100.0
