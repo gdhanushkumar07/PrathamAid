@@ -1,15 +1,56 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import os
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Visit
+from app.core.security import hash_password
+from app.db.models import Role, User, Visit
 from app.schemas.triage import TriageIntakeRequest
 from app.services.triage_pipeline import execute_triage_pipeline
 
 
+def seed_users_and_roles_if_empty(db: Session) -> None:
+    if (db.scalar(select(func.count(Role.id))) or 0) > 0:
+        return
+
+    roles_data = [
+        ("nurse", "Triage Nurse — intake, vitals, triage, and overrides"),
+        ("doctor", "Medical Officer — prioritized queue, call-next, and consultations"),
+        ("admin", "Admin / Auditor — governance, rules, ML evaluation, audit logs, users"),
+        ("supervisor", "Shift Supervisor — read-only queue and operational monitoring"),
+    ]
+    role_map: dict[str, Role] = {}
+    for name, desc in roles_data:
+        r = Role(name=name, description=desc)
+        db.add(r)
+        role_map[name] = r
+    db.flush()
+
+    demo_users = [
+        ("nurse", "nurse@prathamaid.org", "Nurse Priya K.", "OPD Triage Desk 1", os.getenv("DEMO_NURSE_PASSWORD", "Nurse@123"), "nurse"),
+        ("doctor", "doctor@prathamaid.org", "Dr. Arjun", "OPD Consultation Room 1", os.getenv("DEMO_DOCTOR_PASSWORD", "Doctor@123"), "doctor"),
+        ("admin", "admin@prathamaid.org", "Admin", "Clinical Governance", os.getenv("DEMO_ADMIN_PASSWORD", "Admin@123"), "admin"),
+        ("supervisor", "supervisor@prathamaid.org", "Shift Supervisor", "OPD Operations", os.getenv("DEMO_SUPERVISOR_PASSWORD", "Supervisor@123"), "supervisor"),
+    ]
+    for username, email, display_name, dept, pwd, role_name in demo_users:
+        db.add(
+            User(
+                username=username,
+                email=email,
+                display_name=display_name,
+                department=dept,
+                password_hash=hash_password(pwd),
+                role_id=role_map[role_name].id,
+                is_active=True,
+            )
+        )
+    db.commit()
+
+
 def seed_demo_data_if_empty(db: Session) -> None:
+    seed_users_and_roles_if_empty(db)
     count = db.scalar(select(func.count(Visit.id))) or 0
     if count > 0:
         return

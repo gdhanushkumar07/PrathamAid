@@ -1,11 +1,10 @@
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, useRouteContext } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import PageContainer from '@/components/layout/page-container';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { prathamApi } from '@/api/prathamaid';
 import { siteConfig } from '@/config/site';
-import { ROLE_PROFILES, useRoleStore } from '@/stores/role-store';
 
 export const Route = createFileRoute('/dashboard/settings')({
   head: () => ({
@@ -15,8 +14,7 @@ export const Route = createFileRoute('/dashboard/settings')({
 });
 
 function SettingsPage() {
-  const { role } = useRoleStore();
-  const profile = ROLE_PROFILES[role];
+  const { user } = useRouteContext({ from: '/dashboard' });
 
   const { data: readyz, isError } = useQuery({
     queryKey: ['prathamaid', 'readyz'],
@@ -27,13 +25,13 @@ function SettingsPage() {
   return (
     <PageContainer
       pageTitle='System Settings & Readiness'
-      pageDescription='PrathamAid OPD configuration, backend health, and clinical safety thresholds'
+      pageDescription='PrathamAid OPD configuration, authenticated session, and backend readiness'
     >
       <div className='grid grid-cols-1 gap-4 md:grid-cols-2'>
         <Card>
           <CardHeader>
-            <CardTitle>Hospital &amp; Active Demo Session</CardTitle>
-            <CardDescription>Synthetic demo mode — no real PHI stored</CardDescription>
+            <CardTitle>Hospital &amp; Authenticated Session</CardTitle>
+            <CardDescription>Synthetic demo mode — server-validated session</CardDescription>
           </CardHeader>
           <CardContent className='flex flex-col gap-2 text-sm'>
             <div className='flex justify-between'>
@@ -45,12 +43,18 @@ function SettingsPage() {
               <span className='font-medium'>{siteConfig.shiftName}</span>
             </div>
             <div className='flex justify-between'>
-              <span className='text-muted-foreground'>Demo Role</span>
-              <Badge variant='outline'>{profile.label}</Badge>
+              <span className='text-muted-foreground'>Signed-In User</span>
+              <span className='font-medium'>{user.name}</span>
             </div>
             <div className='flex justify-between'>
-              <span className='text-muted-foreground'>Actor Identity</span>
-              <span className='font-medium'>{profile.actorName}</span>
+              <span className='text-muted-foreground'>Role</span>
+              <Badge variant='outline' className='capitalize'>
+                {user.role}
+              </Badge>
+            </div>
+            <div className='flex justify-between'>
+              <span className='text-muted-foreground'>Department</span>
+              <span className='font-medium'>{user.department}</span>
             </div>
           </CardContent>
         </Card>

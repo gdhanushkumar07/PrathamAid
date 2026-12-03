@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useRouteContext } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import PageContainer from "@/components/layout/page-container";
 import { Badge } from "@/components/ui/badge";
@@ -34,22 +34,28 @@ export const Route = createFileRoute("/dashboard/overview")({
 });
 
 function OverviewPage() {
+  const { user } = useRouteContext({ from: "/dashboard" });
+  const isAllowed = user.role === "admin" || user.role === "supervisor";
+
   const { data: metrics, isLoading: metricsLoading } = useQuery({
     queryKey: ["prathamaid", "metrics"],
     queryFn: prathamApi.getMetrics,
     refetchInterval: 10000,
+    enabled: isAllowed,
   });
 
   const { data: queue } = useQuery({
     queryKey: ["prathamaid", "queue"],
     queryFn: () => prathamApi.getQueue(false),
     refetchInterval: 5000,
+    enabled: isAllowed,
   });
 
   const op = metrics?.operational;
 
   return (
     <PageContainer
+      access={isAllowed}
       pageTitle="OPD Triage Command Center"
       pageDescription={`${siteConfig.hospitalName} · ${siteConfig.shiftName}`}
       pageHeaderAction={

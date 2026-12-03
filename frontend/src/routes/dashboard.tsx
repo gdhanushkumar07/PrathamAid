@@ -1,21 +1,19 @@
-import { createFileRoute, Outlet } from '@tanstack/react-router';
+import { createFileRoute, Outlet, redirect } from '@tanstack/react-router';
 import CommandPalette from '@/components/command-palette';
 import AppSidebar from '@/components/layout/app-sidebar';
 import Header from '@/components/layout/header';
 import { InfoSidebar } from '@/components/layout/info-sidebar';
 import { InfobarProvider } from '@/components/ui/infobar';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
+import { setApiAuthToken } from '@/api/prathamaid';
 import type { CSSProperties } from 'react';
 
 export const Route = createFileRoute('/dashboard')({
-  // Demo mode: provide a default clinical user context if not signed in
-  beforeLoad: ({ context }) => {
-    const user = context.user ?? {
-      id: 'demo-clinician',
-      name: 'PrathamAid Demo',
-      email: 'opd-demo@prathamaid.local'
-    };
-    return { user };
+  beforeLoad: ({ context, location }) => {
+    if (!context.user) {
+      throw redirect({ to: '/login', search: { redirect: location.href } });
+    }
+    return { user: context.user };
   },
   head: () => ({
     meta: [
@@ -31,11 +29,11 @@ export const Route = createFileRoute('/dashboard')({
 });
 
 function DashboardLayout() {
+  const { user } = Route.useRouteContext();
+  setApiAuthToken(user.backendToken ?? null);
+
   return (
     <CommandPalette>
-      {/* Fixed-height shell: the sidebar sits on the --sidebar canvas and the page is an
-          inset panel with a single scroller, so nothing needs calc(100vh - header) maths.
-          The 2.375rem icon rail leaves 12px either side of the 32px icons. */}
       <SidebarProvider
         className='h-dvh'
         style={{ '--sidebar-width-icon': '2.375rem' } as CSSProperties}

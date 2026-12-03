@@ -26,11 +26,11 @@ import {
 } from '@/components/ui/sidebar';
 import { navGroups } from '@/config/nav-config';
 import { siteConfig } from '@/config/site';
+import { useSignOut } from '@/features/auth/hooks/use-sign-out';
 import { useFilteredNavGroups } from '@/hooks/use-nav';
 import { cn } from '@/lib/utils';
-import { DemoRole, ROLE_PROFILES, useRoleStore } from '@/stores/role-store';
 import type { NavItem } from '@/types';
-import { Link, useLocation, useRouter } from '@tanstack/react-router';
+import { Link, useLocation, useRouteContext, useRouter } from '@tanstack/react-router';
 import { Icons } from '../icons';
 
 // Nav styling lives here so ui/sidebar.tsx stays identical to upstream.
@@ -246,21 +246,28 @@ function NavMainItem({ item, pathname }: { item: NavItem; pathname: string }) {
 }
 
 function NavUser() {
-  const { role, setRole } = useRoleStore();
-  const profile = ROLE_PROFILES[role];
+  const { user } = useRouteContext({ from: '/dashboard' });
+  const signOut = useSignOut();
   const router = useRouter();
   const { isMobile, state } = useSidebar();
   const railMenu = state === 'collapsed' && !isMobile;
 
+  const roleLabels: Record<string, string> = {
+    nurse: 'Triage Nurse',
+    doctor: 'Medical Officer',
+    admin: 'Hospital Administrator',
+    supervisor: 'Shift Supervisor'
+  };
+
   const userInfo = (
     <>
-      <div className='flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary'>
+      <div className='flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-sidebar-primary'>
         <Icons.userCheck className='size-4' />
       </div>
       <div className='grid flex-1 text-left text-sm leading-tight'>
-        <span className='truncate font-medium'>{profile.actorName}</span>
+        <span className='truncate font-medium'>{user.name}</span>
         <span className='truncate text-xs text-muted-foreground'>
-          {profile.label} · {profile.department}
+          {roleLabels[user.role] ?? user.role} · {user.department}
         </span>
       </div>
     </>
@@ -295,22 +302,13 @@ function NavUser() {
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
-              <DropdownMenuLabel className='text-xs text-muted-foreground'>
-                Switch Demo Role
-              </DropdownMenuLabel>
-              {(Object.keys(ROLE_PROFILES) as DemoRole[]).map((r) => (
-                <DropdownMenuItem key={r} onClick={() => setRole(r)}>
-                  <Icons.user className='size-4' />
-                  <span className='flex-1'>{ROLE_PROFILES[r].label}</span>
-                  {role === r && <Icons.check className='size-4 text-primary' />}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
               <DropdownMenuItem onClick={() => router.navigate({ to: '/dashboard/settings' })}>
                 <Icons.settings />
-                System Settings
+                Settings
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={signOut}>
+                <Icons.logout aria-hidden />
+                Sign out
               </DropdownMenuItem>
             </DropdownMenuGroup>
           </DropdownMenuContent>

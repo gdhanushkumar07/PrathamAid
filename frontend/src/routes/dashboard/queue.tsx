@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, useRouteContext } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import PageContainer from '@/components/layout/page-container';
@@ -33,7 +33,6 @@ import { API_BASE_URL, prathamApi, QueueEntry } from '@/api/prathamaid';
 import { TriageBadge } from '@/components/clinical/triage-badge';
 import { DataQualityBadge } from '@/components/clinical/data-quality-badge';
 import { RedFlagPill } from '@/components/clinical/red-flag-pill';
-import { ROLE_PROFILES, useRoleStore } from '@/stores/role-store';
 
 export const Route = createFileRoute('/dashboard/queue')({
   head: () => ({
@@ -44,8 +43,8 @@ export const Route = createFileRoute('/dashboard/queue')({
 
 function DoctorQueuePage() {
   const queryClient = useQueryClient();
-  const { role } = useRoleStore();
-  const profile = ROLE_PROFILES[role];
+  const { user } = useRouteContext({ from: '/dashboard' });
+  const canActAsDoctor = user.role === 'doctor' || user.role === 'admin';
 
   const [deptFilter, setDeptFilter] = useState('All');
   const [sseConnected, setSseConnected] = useState(false);
@@ -72,16 +71,16 @@ function DoctorQueuePage() {
   }, [queryClient]);
 
   const callNextMutation = useMutation({
-    mutationFn: () => prathamApi.callNext(profile.actorName, deptFilter),
+    mutationFn: () => prathamApi.callNext(user.name, deptFilter),
     onSuccess: (entry) => {
       queryClient.invalidateQueries({ queryKey: ['prathamaid', 'queue'] });
-      toast.success(`Called ${entry.token_id} (Level ${entry.clinical_level}) to ${profile.actorName}`);
+      toast.success(`Called ${entry.token_id} (Level ${entry.clinical_level}) to ${user.name}`);
     },
     onError: (err: Error) => toast.error(err.message)
   });
 
   const startMutation = useMutation({
-    mutationFn: (visitId: string) => prathamApi.startConsultation(visitId, profile.actorName),
+    mutationFn: (visitId: string) => prathamApi.startConsultation(visitId, user.name),
     onSuccess: (entry) => {
       queryClient.invalidateQueries({ queryKey: ['prathamaid', 'queue'] });
       toast.success(`Started consultation for ${entry.token_id}`);
@@ -90,7 +89,7 @@ function DoctorQueuePage() {
   });
 
   const completeMutation = useMutation({
-    mutationFn: (visitId: string) => prathamApi.completeConsultation(visitId, profile.actorName),
+    mutationFn: (visitId: string) => prathamApi.completeConsultation(visitId, user.name),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['prathamaid', 'queue'] });
       toast.success(`Completed consultation for ${res.token_id}`);
@@ -142,13 +141,15 @@ function DoctorQueuePage() {
             </SelectContent>
           </Select>
 
-          <Button
-            onClick={() => callNextMutation.mutate()}
-            disabled={callNextMutation.isPending}
-          >
-            <Icons.stethoscope className='mr-1.5 size-4' />
-            Call Next Patient
-          </Button>
+          {canActAsDoctor && (
+            <Button
+              onClick={() => callNextMutation.mutate()}
+              disabled={callNextMutation.isPending}
+            >
+              <Icons.stethoscope className='mr-1.5 size-4' />
+              Call Next Patient
+            </Button>
+          )}
         </div>
       }
     >
@@ -282,7 +283,7 @@ function DoctorQueuePage() {
                           >
                             Details
                           </Button>
-                          {item.queue_status === 'waiting' && (
+                          {canActAsDoctor && item.queue_status === 'waiting' && (
                             <Button
                               size='sm'
                               variant='outline'
@@ -292,7 +293,7 @@ function DoctorQueuePage() {
                               Start
                             </Button>
                           )}
-                          {item.queue_status === 'in_consultation' && (
+                          {canActAsDoctor && item.queue_status === 'in_consultation' && (
                             <Button
                               size='sm'
                               onClick={() => completeMutation.mutate(item.visit_id)}

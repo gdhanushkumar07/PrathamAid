@@ -4,6 +4,11 @@ export const API_BASE_URL =
 
 export const BACKEND_ROOT_URL = API_BASE_URL.replace(/\/api\/v1\/?$/, '');
 
+let currentAuthToken: string | null = null;
+export function setApiAuthToken(token: string | null) {
+  currentAuthToken = token;
+}
+
 export interface TriageIntakePayload {
   age_years: number;
   sex: 'female' | 'male' | 'other' | 'unknown';
@@ -139,12 +144,17 @@ export interface QueueResponse {
 }
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((init?.headers as Record<string, string>) || {})
+  };
+  if (currentAuthToken) {
+    headers['Authorization'] = `Bearer ${currentAuthToken}`;
+  }
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers || {})
-    }
+    credentials: 'include',
+    headers
   });
   if (!res.ok) {
     let msg = `API error ${res.status}`;
@@ -239,6 +249,12 @@ export const prathamApi = {
 
   getOverrides: () => apiFetch<{ items: any[] }>('/overrides'),
   getAbstentions: () => apiFetch<{ items: any[] }>('/abstentions'),
+
+  getUsers: () => apiFetch<{ items: any[] }>('/auth/users'),
+  toggleUserActive: (userId: string) =>
+    apiFetch<{ id: string; is_active: boolean }>(`/auth/users/${userId}/toggle-active`, {
+      method: 'POST'
+    }),
 
   getReadyz: async () => {
     const res = await fetch(`${BACKEND_ROOT_URL}/readyz`);

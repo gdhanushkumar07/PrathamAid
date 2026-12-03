@@ -1,7 +1,7 @@
 import { NavGroup } from '@/types';
 
 /**
- * PrathamAid Navigation Configuration
+ * PrathamAid Role-Based Navigation Configuration
  */
 export const navGroups: NavGroup[] = [
   {
@@ -12,6 +12,7 @@ export const navGroups: NavGroup[] = [
         url: '/dashboard/overview',
         icon: 'dashboard',
         shortcut: ['g', 'o'],
+        access: { role: 'admin,supervisor' },
         items: []
       },
       {
@@ -27,6 +28,7 @@ export const navGroups: NavGroup[] = [
         url: '/dashboard/queue',
         icon: 'stethoscope',
         shortcut: ['g', 'q'],
+        access: { role: 'nurse,doctor,admin,supervisor' },
         items: []
       },
       {
@@ -34,21 +36,14 @@ export const navGroups: NavGroup[] = [
         url: '/dashboard/patients',
         icon: 'teams',
         shortcut: ['g', 'p'],
+        access: { role: 'nurse,doctor,admin,supervisor' },
         items: []
       }
     ]
   },
   {
-    label: 'Safety & Intelligence',
+    label: 'Safety & Governance',
     items: [
-      {
-        title: 'Safety Rules',
-        url: '/dashboard/safety-rules',
-        icon: 'shieldCheck',
-        shortcut: ['g', 'r'],
-        access: { role: 'admin' },
-        items: []
-      },
       {
         title: 'Analytics & Evaluation',
         url: '/dashboard/analytics',
@@ -58,10 +53,26 @@ export const navGroups: NavGroup[] = [
         items: []
       },
       {
+        title: 'Safety Rules',
+        url: '/dashboard/safety-rules',
+        icon: 'shieldCheck',
+        shortcut: ['g', 'r'],
+        access: { role: 'admin' },
+        items: []
+      },
+      {
         title: 'Audit Logs',
         url: '/dashboard/audit',
         icon: 'history',
         shortcut: ['g', 'l'],
+        access: { role: 'admin' },
+        items: []
+      },
+      {
+        title: 'User Management',
+        url: '/dashboard/users',
+        icon: 'userCheck',
+        shortcut: ['g', 'u'],
         access: { role: 'admin' },
         items: []
       }
@@ -75,6 +86,7 @@ export const navGroups: NavGroup[] = [
         url: '/dashboard/settings',
         icon: 'settings',
         shortcut: ['g', 's'],
+        access: { role: 'nurse,doctor,admin,supervisor' },
         items: []
       }
     ]

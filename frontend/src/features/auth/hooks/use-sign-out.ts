@@ -12,10 +12,8 @@ export function useSignOut() {
 
   return async () => {
     await signOutFn();
-    // Clear the cached user first, or the /auth guard would send us straight back.
     queryClient.setQueryData(authKeys.user, null);
-    await router.navigate({ to: '/auth/sign-in' });
-    // Everything else in the cache belonged to the signed-out user.
+    await router.navigate({ to: '/login' });
     queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== authKeys.user[0] });
   };
 }

@@ -6,27 +6,20 @@ type SessionData = {
   user?: SessionUser;
 };
 
-// Only for `vite dev`, so the starter runs without any setup. Production
-// requires a real SESSION_SECRET (generate one with `openssl rand -base64 32`).
-const DEV_SESSION_SECRET = 'dev-only-session-secret-do-not-use-in-production';
+// Fallback secret for local dev and synthetic hackathon demo deployments.
+// In production hospital deployments, set SESSION_SECRET (>= 32 chars) in environment.
+const DEMO_SESSION_SECRET = 'prathamaid-hc01-synthetic-demo-session-secret-32chars';
 
-/**
- * Encrypted, httpOnly cookie session (iron-session over Start's cookie helpers),
- * the same approach as TanStack's `start-basic-auth` example. Server-only: call
- * it from server functions, server routes or middleware.
- */
-export function getAppSession() {
-  const password = process.env.SESSION_SECRET ?? (import.meta.env.DEV ? DEV_SESSION_SECRET : '');
-  if (password.length < 32) {
-    throw new Error('Set SESSION_SECRET to at least 32 characters (openssl rand -base64 32).');
-  }
+export function getAppSession(ttlSeconds = 60 * 60 * 12) {
+  const envSecret = process.env.SESSION_SECRET;
+  const password = envSecret && envSecret.length >= 32 ? envSecret : DEMO_SESSION_SECRET;
 
   return getIronSession<SessionData>(
     { read: getCookie, write: setCookie, names: () => Object.keys(getCookies()) },
     {
-      cookieName: 'session',
+      cookieName: 'prathamaid_ui_session',
       password,
-      ttl: 60 * 60 * 24 * 7,
+      ttl: ttlSeconds,
       cookieOptions: {
         httpOnly: true,
         sameSite: 'lax',

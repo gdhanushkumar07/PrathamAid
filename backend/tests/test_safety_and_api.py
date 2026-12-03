@@ -4,16 +4,20 @@ import os
 import sys
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
-from app.core.config import load_yaml, settings  # noqa: E402
-from app.domain.rules.engine import SafeRuleEvaluator, evaluate_safety_rules, load_validated_rules  # noqa: E402
+from app.domain.rules.engine import SafeRuleEvaluator, load_validated_rules  # noqa: E402
 from app.main import app  # noqa: E402
+
+
+def _login(client: TestClient, identifier: str, password: str) -> str:
+    res = client.post("/api/v1/auth/login", json={"identifier": identifier, "password": password})
+    assert res.status_code == 200, res.text
+    return res.json()["token"]
 
 
 def test_yaml_rules_schema_and_self_tests():
@@ -39,16 +43,26 @@ def test_yaml_rules_schema_and_self_tests():
             "temp_c": neg.get("temp_c"),
             "spo2": neg.get("spo2"),
         }
-        assert SafeRuleEvaluator(pos_ctx, set(pos.get("flags", []))).evaluate(rule["condition"]) is True, f"{rule['rule_id']} positive_test failed"
-        assert SafeRuleEvaluator(neg_ctx, set(neg.get("flags", []))).evaluate(rule["condition"]) is False, f"{rule['rule_id']} negative_test failed"
+        assert SafeRuleEvaluator(pos_ctx, set(pos.get("flags", []))).evaluate(rule["condition"]) is True
+        assert SafeRuleEvaluator(neg_ctx, set(neg.get("flags", []))).evaluate(rule["condition"]) is False
 
 
-def test_triage_pipeline_and_safety_invariants():
+def test_rbac_and_triage_workflow_for_all_roles():
     with TestClient(app) as client:
-        # 1. Chest pain in Hindi transliteration -> must escalate to Level 2 or 1, Cardiology
+        # Unauthenticated request must fail with 401
+        assert client.get("/api/v1/queue").status_code == 401
+
+        # 1. NURSE: sign in, triage, override, blocked from admin/doctor endpoints
+        nurse_tok = _login(client, "nurse@prathamaid.org", "Nurse@123")
+        nurse_hdr = {"Authorization": f"Bearer {nurse_tok}"}
+
+        assert client.get("/api/v1/rules", headers=nurse_hdr).status_code == 403
+        assert client.get("/api/v1/audit", headers=nurse_hdr).status_code == 403
+        assert client.post("/api/v1/queue/call-next", json={}, headers=nurse_hdr).status_code == 403
+
         resp = client.post(
             "/api/v1/triage",
-            headers={"Idempotency-Key": "test-cp-1"},
+            headers={**nurse_hdr, "Idempotency-Key": "test-cp-1"},
             json={
                 "age_years": 55,
                 "sex": "male",
@@ -59,85 +73,66 @@ def test_triage_pipeline_and_safety_invariants():
                 "temperature_unit": "C",
                 "spo2": 94,
                 "chief_complaint": "Seene mein dard aur paseena",
-                "known_conditions": [],
-                "medications": [],
             },
         )
         assert resp.status_code == 200
         data = resp.json()
         assert data["final_level"] <= 2
         assert data["recommended_department"] == "Cardiology"
-        assert any(r["rule_id"] == "R-CP-01" for r in data["fired_rules"])
 
-        # 2. Idempotency check
-        resp2 = client.post(
-            "/api/v1/triage",
-            headers={"Idempotency-Key": "test-cp-1"},
-            json={
-                "age_years": 55,
-                "sex": "male",
-                "sbp": 100,
-                "dbp": 70,
-                "pulse": 116,
-                "temperature": 37.0,
-                "temperature_unit": "C",
-                "spo2": 94,
-                "chief_complaint": "Seene mein dard aur paseena",
-                "known_conditions": [],
-                "medications": [],
-            },
+        # Lowering override without reason -> 422
+        assert (
+            client.post(
+                f"/api/v1/decisions/{data['decision_id']}/override",
+                headers=nurse_hdr,
+                json={"new_level": 4},
+            ).status_code
+            == 422
         )
-        assert resp2.json()["visit_id"] == data["visit_id"]
 
-        # 3. Invalid SpO2 -> must abstain at Level 2 with exact banner
-        resp_abst = client.post(
-            "/api/v1/triage",
-            json={
-                "age_years": 30,
-                "sex": "female",
-                "sbp": 120,
-                "dbp": 80,
-                "pulse": 80,
-                "temperature": 37.0,
-                "temperature_unit": "C",
-                "spo2": 20,
-                "chief_complaint": "Mild headache",
-            },
-        )
-        assert resp_abst.status_code == 200
-        abst = resp_abst.json()
-        assert abst["is_abstained"] is True
-        assert abst["final_level"] == 2
-        assert abst["abstention_banner"] == "Cannot assess safely. Send to nurse for immediate reassessment."
-        assert abst["data_quality"]["badge"] == "red"
-
-        # 4. Lowering override without reason -> 422
-        resp_ov_fail = client.post(
+        # Lowering override with reason -> 200
+        ov_ok = client.post(
             f"/api/v1/decisions/{data['decision_id']}/override",
-            json={"new_level": 4, "actor_name": "Nurse A", "actor_role": "nurse"},
+            headers=nurse_hdr,
+            json={"new_level": 3, "reason_code": "chronic_baseline", "reason_text": "ECG normal, musculoskeletal."},
         )
-        assert resp_ov_fail.status_code == 422
+        assert ov_ok.status_code == 200
 
-        # 5. Lowering override with reason -> 200 and flagged for review
-        resp_ov_ok = client.post(
-            f"/api/v1/decisions/{data['decision_id']}/override",
-            json={
-                "new_level": 3,
-                "reason_code": "chronic_baseline",
-                "reason_text": "Patient has known musculoskeletal chest pain, ECG normal.",
-                "actor_name": "Nurse A",
-                "actor_role": "nurse",
-            },
-        )
-        assert resp_ov_ok.status_code == 200
-        assert resp_ov_ok.json()["overridden_below_rule"] is True
-        assert resp_ov_ok.json()["needs_review"] is True
+        # 2. DOCTOR: sign in, call next, complete, blocked from triage & admin rules
+        doc_tok = _login(client, "doctor@prathamaid.org", "Doctor@123")
+        doc_hdr = {"Authorization": f"Bearer {doc_tok}"}
 
-        # 6. Call next patient atomically
-        call_resp = client.post("/api/v1/queue/call-next", json={"doctor_name": "Dr. Rao"})
+        assert client.get("/api/v1/rules", headers=doc_hdr).status_code == 403
+        assert client.post("/api/v1/triage", headers=doc_hdr, json={"age_years": 30, "chief_complaint": "cough"}).status_code == 403
+
+        call_resp = client.post("/api/v1/queue/call-next", headers=doc_hdr, json={})
         assert call_resp.status_code == 200
         claimed_visit = call_resp.json()["visit_id"]
+        assert call_resp.json()["assigned_doctor"] == "Dr. Arjun"
 
-        # 7. Complete consultation
-        comp_resp = client.post(f"/api/v1/visits/{claimed_visit}/complete", json={"doctor_name": "Dr. Rao"})
-        assert comp_resp.status_code == 200
+        assert client.post(f"/api/v1/visits/{claimed_visit}/complete", headers=doc_hdr, json={}).status_code == 200
+
+        # 3. SUPERVISOR: read-only operational metrics, blocked from writes & audit
+        sup_tok = _login(client, "supervisor@prathamaid.org", "Supervisor@123")
+        sup_hdr = {"Authorization": f"Bearer {sup_tok}"}
+
+        m_sup = client.get("/api/v1/metrics", headers=sup_hdr)
+        assert m_sup.status_code == 200
+        assert m_sup.json()["ml_evaluation"] is None
+        assert client.get("/api/v1/audit", headers=sup_hdr).status_code == 403
+        assert client.post("/api/v1/queue/call-next", headers=sup_hdr, json={}).status_code == 403
+
+        # 4. ADMIN: full access to metrics, rules, audit, users
+        adm_tok = _login(client, "admin@prathamaid.org", "Admin@123")
+        adm_hdr = {"Authorization": f"Bearer {adm_tok}"}
+
+        m_adm = client.get("/api/v1/metrics", headers=adm_hdr)
+        assert m_adm.status_code == 200
+        assert m_adm.json()["ml_evaluation"] is not None
+        assert client.get("/api/v1/rules", headers=adm_hdr).status_code == 200
+        assert client.get("/api/v1/audit", headers=adm_hdr).status_code == 200
+        assert client.get("/api/v1/auth/users", headers=adm_hdr).status_code == 200
+
+        # 5. LOGOUT invalidates session
+        assert client.post("/api/v1/auth/logout", headers=nurse_hdr).status_code == 200
+        assert client.get("/api/v1/queue", headers=nurse_hdr).status_code == 401

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { createFileRoute, Link } from '@tanstack/react-router';
+import { createFileRoute, Link, useRouteContext } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import PageContainer from '@/components/layout/page-container';
@@ -38,7 +38,6 @@ import { prathamApi, TriageDecisionResponse, TriageIntakePayload } from '@/api/p
 import { TriageBadge } from '@/components/clinical/triage-badge';
 import { DataQualityBadge } from '@/components/clinical/data-quality-badge';
 import { RedFlagPill } from '@/components/clinical/red-flag-pill';
-import { ROLE_PROFILES, useRoleStore } from '@/stores/role-store';
 
 export const Route = createFileRoute('/dashboard/triage')({
   head: () => ({
@@ -113,8 +112,8 @@ const PRESETS = [
 
 function NurseTriagePage() {
   const queryClient = useQueryClient();
-  const { role } = useRoleStore();
-  const profile = ROLE_PROFILES[role];
+  const { user } = useRouteContext({ from: '/dashboard' });
+  const isAllowed = user.role === 'nurse' || user.role === 'admin';
 
   const [age, setAge] = useState('45');
   const [sex, setSex] = useState<'female' | 'male' | 'other' | 'unknown'>('male');
@@ -172,8 +171,8 @@ function NurseTriagePage() {
         new_level: overrideLevel,
         reason_code: reasonCode,
         reason_text: reasonText,
-        actor_name: profile.actorName,
-        actor_role: role
+        actor_name: user.name,
+        actor_role: user.role === 'doctor' || user.role === 'supervisor' ? 'nurse' : user.role
       });
     },
     onSuccess: (res) => {
@@ -219,8 +218,8 @@ function NurseTriagePage() {
       chief_complaint: complaint.trim(),
       known_conditions: conditions.split(',').map((s) => s.trim()).filter(Boolean),
       medications: medications.split(',').map((s) => s.trim()).filter(Boolean),
-      actor_role: role,
-      actor_name: profile.actorName,
+      actor_role: user.role === 'doctor' || user.role === 'supervisor' ? 'nurse' : user.role,
+      actor_name: user.name,
       simulate_model_down: simulateModelDown
     };
     triageMutation.mutate(payload);
@@ -246,6 +245,7 @@ function NurseTriagePage() {
 
   return (
     <PageContainer
+      access={isAllowed}
       pageTitle='Nurse Triage Workspace'
       pageDescription='60-second clinical intake · Multilingual complaints · Deterministic safety rules + ML arbiter'
       pageHeaderAction={

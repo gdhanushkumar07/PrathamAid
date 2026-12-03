@@ -1,4 +1,4 @@
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, useRouteContext } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import PageContainer from '@/components/layout/page-container';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -42,10 +42,14 @@ export const Route = createFileRoute('/dashboard/analytics')({
 });
 
 function AnalyticsPage() {
+  const { user } = useRouteContext({ from: '/dashboard' });
+  const isAllowed = user.role === 'admin';
+
   const { data, isLoading } = useQuery({
     queryKey: ['prathamaid', 'metrics'],
     queryFn: prathamApi.getMetrics,
-    refetchInterval: 15000
+    refetchInterval: 15000,
+    enabled: isAllowed
   });
 
   const op = data?.operational;
@@ -53,6 +57,7 @@ function AnalyticsPage() {
 
   return (
     <PageContainer
+      access={isAllowed}
       pageTitle='Analytics & Clinical Intelligence'
       pageDescription='Emergency recall, asymmetric cost, calibration, and operational queue performance'
       pageHeaderAction={

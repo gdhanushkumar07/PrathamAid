@@ -11,7 +11,9 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from app.core.config import load_yaml, settings
+from app.api.v1.auth import auth_router
+from app.core.config import settings
+from app.core.security import AuthenticatedUser, require_roles
 from app.db.database import get_db
 from app.db.models import (
     Abstention,
@@ -42,14 +44,18 @@ from app.services.audit import record_audit_event
 from app.services.triage_pipeline import execute_triage_pipeline, reconstruct_decision_response
 
 router = APIRouter()
+router.include_router(auth_router)
 
 
 @router.post("/triage", response_model=TriageDecisionResponse)
 def submit_triage(
     req: TriageIntakeRequest,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    user: AuthenticatedUser = Depends(require_roles("nurse", "admin")),
     db: Session = Depends(get_db),
 ):
+    req.actor_name = user.display_name
+    req.actor_role = user.role  # type: ignore[assignment]
     return execute_triage_pipeline(db, req, idempotency_key=idempotency_key)
 
 
@@ -57,11 +63,14 @@ def submit_triage(
 def remeasure_visit(
     visit_id: str,
     req: TriageIntakeRequest,
+    user: AuthenticatedUser = Depends(require_roles("nurse", "admin")),
     db: Session = Depends(get_db),
 ):
     visit = db.get(Visit, visit_id)
     if not visit:
         raise HTTPException(status_code=404, detail={"code": "VISIT_NOT_FOUND", "message": "Visit not found"})
+    req.actor_name = user.display_name
+    req.actor_role = user.role  # type: ignore[assignment]
     return execute_triage_pipeline(db, req, existing_visit=visit)
 
 
@@ -69,8 +78,11 @@ def remeasure_visit(
 def override_decision(
     decision_id: str,
     req: OverrideRequest,
+    user: AuthenticatedUser = Depends(require_roles("nurse", "admin")),
     db: Session = Depends(get_db),
 ):
+    req.actor_name = user.display_name
+    req.actor_role = user.role  # type: ignore[assignment]
     decision = db.get(TriageDecision, decision_id)
     if not decision:
         raise HTTPException(status_code=404, detail={"code": "DECISION_NOT_FOUND", "message": "Decision not found"})
@@ -221,6 +233,7 @@ def _to_queue_entry_out(q: QueueEntry, now: datetime) -> QueueEntryOut:
 @router.get("/queue")
 def get_queue(
     include_done: bool = False,
+    _: AuthenticatedUser = Depends(require_roles("nurse", "doctor", "admin", "supervisor")),
     db: Session = Depends(get_db),
 ):
     apply_queue_ageing(db)
@@ -245,7 +258,12 @@ def get_queue(
 
 
 @router.post("/queue/call-next")
-def call_next_patient(req: CallNextRequest, db: Session = Depends(get_db)):
+def call_next_patient(
+    req: CallNextRequest,
+    user: AuthenticatedUser = Depends(require_roles("doctor", "admin")),
+    db: Session = Depends(get_db),
+):
+    req.doctor_name = user.display_name
     apply_queue_ageing(db)
     stmt = (
         select(QueueEntry)
@@ -295,7 +313,13 @@ def call_next_patient(req: CallNextRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/visits/{visit_id}/start")
-def start_consultation(visit_id: str, req: ConsultationActionRequest, db: Session = Depends(get_db)):
+def start_consultation(
+    visit_id: str,
+    req: ConsultationActionRequest,
+    user: AuthenticatedUser = Depends(require_roles("doctor", "admin")),
+    db: Session = Depends(get_db),
+):
+    req.doctor_name = user.display_name
     visit = db.get(Visit, visit_id)
     if not visit or not visit.queue_entry:
         raise HTTPException(status_code=404, detail={"code": "VISIT_NOT_FOUND", "message": "Visit not found"})
@@ -326,7 +350,13 @@ def start_consultation(visit_id: str, req: ConsultationActionRequest, db: Sessio
 
 
 @router.post("/visits/{visit_id}/complete")
-def complete_consultation(visit_id: str, req: ConsultationActionRequest, db: Session = Depends(get_db)):
+def complete_consultation(
+    visit_id: str,
+    req: ConsultationActionRequest,
+    user: AuthenticatedUser = Depends(require_roles("doctor", "admin")),
+    db: Session = Depends(get_db),
+):
+    req.doctor_name = user.display_name
     visit = db.get(Visit, visit_id)
     if not visit or not visit.queue_entry:
         raise HTTPException(status_code=404, detail={"code": "VISIT_NOT_FOUND", "message": "Visit not found"})
@@ -369,6 +399,7 @@ async def stream_queue():
 def list_patients(
     search: str = Query(default=""),
     level: int | None = Query(default=None),
+    _: AuthenticatedUser = Depends(require_roles("nurse", "doctor", "admin", "supervisor")),
     db: Session = Depends(get_db),
 ):
     visits = db.scalars(select(Visit).order_by(desc(Visit.arrival_at))).all()
@@ -407,7 +438,11 @@ def list_patients(
 
 
 @router.get("/patients/{visit_id}")
-def get_patient_detail(visit_id: str, db: Session = Depends(get_db)):
+def get_patient_detail(
+    visit_id: str,
+    _: AuthenticatedUser = Depends(require_roles("nurse", "doctor", "admin", "supervisor")),
+    db: Session = Depends(get_db),
+):
     visit = db.get(Visit, visit_id)
     if not visit:
         raise HTTPException(status_code=404, detail={"code": "VISIT_NOT_FOUND", "message": "Visit not found"})
@@ -452,7 +487,10 @@ def get_patient_detail(visit_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/rules")
-def get_rules(db: Session = Depends(get_db)):
+def get_rules(
+    _: AuthenticatedUser = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
     data, checksum = load_validated_rules()
     firings = db.scalars(select(RuleFiring)).all()
     counts: dict[str, int] = {}
@@ -476,7 +514,10 @@ def get_rules(db: Session = Depends(get_db)):
 
 
 @router.get("/metrics")
-def get_metrics(db: Session = Depends(get_db)):
+def get_metrics(
+    user: AuthenticatedUser = Depends(require_roles("admin", "supervisor")),
+    db: Session = Depends(get_db),
+):
     visits = db.scalars(select(Visit)).all()
     decisions = db.scalars(select(TriageDecision)).all()
     queues = db.scalars(select(QueueEntry)).all()
@@ -559,7 +600,7 @@ def get_metrics(db: Session = Depends(get_db)):
             "by_department": [{"department": k, "count": v} for k, v in sorted(dept_counts.items(), key=lambda x: x[1], reverse=True)],
             "rule_firing_frequency": [{"rule_id": k, "count": v} for k, v in sorted(rule_counts.items(), key=lambda x: x[1], reverse=True)],
         },
-        "ml_evaluation": ml_eval,
+        "ml_evaluation": ml_eval if user.role == "admin" else None,
     }
 
 
@@ -569,6 +610,7 @@ def get_audit_logs(
     role: str | None = Query(default=None),
     token_id: str | None = Query(default=None),
     limit: int = Query(default=100, le=500),
+    _: AuthenticatedUser = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
     stmt = select(AuditEvent).order_by(desc(AuditEvent.at)).limit(limit)
@@ -601,7 +643,10 @@ def get_audit_logs(
 
 
 @router.get("/overrides")
-def list_overrides(db: Session = Depends(get_db)):
+def list_overrides(
+    _: AuthenticatedUser = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
     ovs = db.scalars(select(Override).order_by(desc(Override.created_at))).all()
     return {
         "items": [
@@ -625,7 +670,10 @@ def list_overrides(db: Session = Depends(get_db)):
 
 
 @router.get("/abstentions")
-def list_abstentions(db: Session = Depends(get_db)):
+def list_abstentions(
+    _: AuthenticatedUser = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
     absts = db.scalars(select(Abstention).order_by(desc(Abstention.created_at))).all()
     return {
         "items": [
@@ -645,7 +693,10 @@ def list_abstentions(db: Session = Depends(get_db)):
 
 
 @router.get("/exports/overrides.csv")
-def export_overrides_csv(db: Session = Depends(get_db)):
+def export_overrides_csv(
+    _: AuthenticatedUser = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
     ovs = db.scalars(select(Override).order_by(desc(Override.created_at))).all()
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -668,7 +719,10 @@ def export_overrides_csv(db: Session = Depends(get_db)):
 
 
 @router.get("/exports/abstentions.csv")
-def export_abstentions_csv(db: Session = Depends(get_db)):
+def export_abstentions_csv(
+    _: AuthenticatedUser = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
     absts = db.scalars(select(Abstention).order_by(desc(Abstention.created_at))).all()
     buf = io.StringIO()
     writer = csv.writer(buf)

@@ -52,3 +52,14 @@ cd backend && .venv/bin/pytest -v
 # Frontend typecheck & production build
 cd frontend && npm run build
 ```
+
+## Demo Accounts (Hackathon Presentation)
+
+| User | Email / Username | Password | Role | Default Landing |
+|---|---|---|---|---|
+| Nurse Priya K. | `nurse@prathamaid.org` / `nurse` | `Nurse@123` | `nurse` | `/dashboard/triage` |
+| Dr. Arjun | `doctor@prathamaid.org` / `doctor` | `Doctor@123` | `doctor` | `/dashboard/queue` |
+| Admin | `admin@prathamaid.org` / `admin` | `Admin@123` | `admin` | `/dashboard/overview` |
+| Shift Supervisor | `supervisor@prathamaid.org` / `supervisor` | `Supervisor@123` | `supervisor` | `/dashboard/overview` |
+
+> **Production Hardening Notes**: Demo credentials are seeded for synthetic hackathon evaluation only. For hospital deployment, set `SESSION_SECRET` (`openssl rand -base64 32`), `DEMO_*_PASSWORD` env vars, enable TLS/HTTPS, integrate hospital SSO/OTP, and configure PostgreSQL 16 with row-level audit immutability triggers.

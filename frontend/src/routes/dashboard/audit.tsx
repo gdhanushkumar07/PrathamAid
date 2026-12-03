@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, useRouteContext } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import PageContainer from '@/components/layout/page-container';
 import { Badge } from '@/components/ui/badge';
@@ -32,19 +32,24 @@ export const Route = createFileRoute('/dashboard/audit')({
 });
 
 function AuditLogsPage() {
+  const { user } = useRouteContext({ from: '/dashboard' });
+  const isAllowed = user.role === 'admin';
+
   const [eventType, setEventType] = useState('all');
   const [role, setRole] = useState('all');
   const [tokenId, setTokenId] = useState('');
 
   const { data, isLoading } = useQuery({
     queryKey: ['prathamaid', 'audit', eventType, role, tokenId],
-    queryFn: () => prathamApi.getAuditLogs({ event_type: eventType, role, token_id: tokenId })
+    queryFn: () => prathamApi.getAuditLogs({ event_type: eventType, role, token_id: tokenId }),
+    enabled: isAllowed
   });
 
   const items = data?.items ?? [];
 
   return (
     <PageContainer
+      access={isAllowed}
       pageTitle='Decision Audit Trail'
       pageDescription='Append-only hash-chained clinical audit log · Reconstruct any triage decision or override'
       pageHeaderAction={

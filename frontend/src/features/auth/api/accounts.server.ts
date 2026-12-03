@@ -1,53 +1,78 @@
-////////////////////////////////////////////////////////////////////////////////
-// In-memory account store for the demo. Swap these two functions for your
-// database (Prisma / Drizzle) or replace the whole auth feature with a provider
-// (Supabase, Auth.js, Clerk). Server-only via the `.server.ts` suffix.
-////////////////////////////////////////////////////////////////////////////////
+import { scryptSync, timingSafeEqual } from 'node:crypto';
+import type { SessionUser, UserRole } from './types';
 
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
-import { DEMO_ACCOUNT } from '../constants';
-import type { SessionUser } from './types';
+type DemoAccountRecord = {
+  id: string;
+  username: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  department: string;
+  passwordHash: string;
+};
 
-type Account = SessionUser & { passwordHash: string };
-
-function hashPassword(password: string) {
-  const salt = randomBytes(16).toString('hex');
+function hashForFallback(password: string, salt: string): string {
   return `${salt}:${scryptSync(password, salt, 64).toString('hex')}`;
 }
 
-function verifyPassword(password: string, stored: string) {
-  const [salt, hash] = stored.split(':');
-  const expected = Buffer.from(hash, 'hex');
-  const actual = scryptSync(password, salt, expected.length);
-  return timingSafeEqual(actual, expected);
+function verifyHash(password: string, stored: string): boolean {
+  const [salt, keyHex] = stored.split(':');
+  if (!salt || !keyHex) return false;
+  const expected = Buffer.from(keyHex, 'hex');
+  const actual = scryptSync(password, salt, 64);
+  return expected.length === actual.length && timingSafeEqual(actual, expected);
 }
 
-const accounts = new Map<string, Account>([
-  [
-    DEMO_ACCOUNT.email,
-    {
-      id: 'demo',
-      name: DEMO_ACCOUNT.name,
-      email: DEMO_ACCOUNT.email,
-      passwordHash: hashPassword(DEMO_ACCOUNT.password)
-    }
-  ]
-]);
+const FALLBACK_ACCOUNTS: DemoAccountRecord[] = [
+  {
+    id: 'demo-nurse-1',
+    username: 'nurse',
+    email: 'nurse@prathamaid.org',
+    name: 'Nurse Priya K.',
+    role: 'nurse',
+    department: 'OPD Triage Desk 1',
+    passwordHash: hashForFallback(process.env.DEMO_NURSE_PASSWORD || 'Nurse@123', 'salt-nurse')
+  },
+  {
+    id: 'demo-doctor-1',
+    username: 'doctor',
+    email: 'doctor@prathamaid.org',
+    name: 'Dr. Arjun',
+    role: 'doctor',
+    department: 'OPD Consultation Room 1',
+    passwordHash: hashForFallback(process.env.DEMO_DOCTOR_PASSWORD || 'Doctor@123', 'salt-doctor')
+  },
+  {
+    id: 'demo-admin-1',
+    username: 'admin',
+    email: 'admin@prathamaid.org',
+    name: 'Admin',
+    role: 'admin',
+    department: 'Clinical Governance',
+    passwordHash: hashForFallback(process.env.DEMO_ADMIN_PASSWORD || 'Admin@123', 'salt-admin')
+  },
+  {
+    id: 'demo-supervisor-1',
+    username: 'supervisor',
+    email: 'supervisor@prathamaid.org',
+    name: 'Shift Supervisor',
+    role: 'supervisor',
+    department: 'OPD Operations',
+    passwordHash: hashForFallback(process.env.DEMO_SUPERVISOR_PASSWORD || 'Supervisor@123', 'salt-sup')
+  }
+];
 
-const toSessionUser = ({ id, name, email }: Account): SessionUser => ({ id, name, email });
-
-/** Returns the user when the credentials match, otherwise null. */
-export function verifyCredentials(email: string, password: string): SessionUser | null {
-  const account = accounts.get(email.toLowerCase());
-  if (!account || !verifyPassword(password, account.passwordHash)) return null;
-  return toSessionUser(account);
-}
-
-/** Creates an account, or returns null when the email is already registered. */
-export function createAccount(name: string, email: string, password: string): SessionUser | null {
-  const key = email.toLowerCase();
-  if (accounts.has(key)) return null;
-  const account = { id: randomUUID(), name, email: key, passwordHash: hashPassword(password) };
-  accounts.set(key, account);
-  return toSessionUser(account);
+export function verifyFallbackCredentials(identifier: string, password: string): SessionUser | null {
+  const ident = identifier.trim().toLowerCase();
+  const acct = FALLBACK_ACCOUNTS.find((a) => a.email === ident || a.username === ident);
+  if (!acct || !verifyHash(password, acct.passwordHash)) return null;
+  return {
+    id: acct.id,
+    username: acct.username,
+    name: acct.name,
+    email: acct.email,
+    role: acct.role,
+    department: acct.department,
+    expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString()
+  };
 }
