@@ -7,19 +7,14 @@ import { useHydrated, useRouter } from '@tanstack/react-router';
 import { useNotificationStore } from '../utils/store';
 
 const actionRoutes: Record<string, string> = {
-  view: '/dashboard/overview',
-  'view-product': '/dashboard/product',
-  billing: '/dashboard/overview',
-  open: '/dashboard/kanban',
-  'open-chat': '/dashboard/chat'
+  'view-queue': '/dashboard/queue',
+  'open-triage': '/dashboard/triage',
+  'view-patients': '/dashboard/patients'
 };
 
 export default function NotificationsPage() {
   const { notifications, markAsRead, markAllAsRead, unreadCount } = useNotificationStore();
   const router = useRouter();
-  // Relative times ("5m ago") depend on the viewer's clock, and the mock
-  // timestamps are created when the module loads (server boot vs page load),
-  // so the server's text never matches. Show them only after hydration.
   const hydrated = useHydrated();
   const count = unreadCount();
 
@@ -31,7 +26,7 @@ export default function NotificationsPage() {
       return (
         <div className='flex flex-col items-center justify-center py-16'>
           <Icons.notification className='mb-3 h-10 w-10 text-muted-foreground/40' />
-          <p className='text-sm text-muted-foreground'>No notifications</p>
+          <p className='text-sm text-muted-foreground'>No clinical alerts</p>
         </div>
       );
     }
@@ -63,8 +58,8 @@ export default function NotificationsPage() {
 
   return (
     <PageContainer
-      pageTitle='Notifications'
-      pageDescription='View and manage all your notifications.'
+      pageTitle='Clinical Alerts & Safety Notifications'
+      pageDescription='Live Level 1–2 emergencies, abstention holds, and SLA threshold alerts.'
       pageHeaderAction={
         count > 0 ? (
           <Button variant='outline' size='sm' onClick={markAllAsRead}>

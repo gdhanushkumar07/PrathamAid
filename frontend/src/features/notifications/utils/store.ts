@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-// import { persist } from 'zustand/middleware';
 import type { NotificationStatus, NotificationAction } from '@/components/ui/notification-card';
+import type { QueueResponse } from '@/api/prathamaid';
 
 export type Notification = {
   id: string;
@@ -13,6 +13,8 @@ export type Notification = {
 
 type NotificationState = {
   notifications: Notification[];
+  readIds: Record<string, boolean>;
+  syncFromQueue: (queue: QueueResponse) => void;
   markAsRead: (id: string) => void;
   markAllAsRead: () => void;
   removeNotification: (id: string) => void;
@@ -20,118 +22,96 @@ type NotificationState = {
   unreadCount: () => number;
 };
 
-const mockNotifications: Notification[] = [
+const initialClinicalNotifications: Notification[] = [
   {
-    id: '1',
-    title: 'New team member joined',
-    body: 'Sarah Connor has joined the Engineering workspace.',
-    status: 'unread',
-    createdAt: new Date(Date.now() - 1000 * 60 * 5).toISOString(),
-    actions: [
-      {
-        id: 'view',
-        label: 'View workspace',
-        type: 'redirect',
-        style: 'primary'
-      }
-    ]
-  },
-  {
-    id: '2',
-    title: 'New product added',
-    body: 'A new product "Dashboard Pro" has been added to the catalog.',
-    status: 'unread',
-    createdAt: new Date(Date.now() - 1000 * 60 * 30).toISOString(),
-    actions: [
-      {
-        id: 'view-product',
-        label: 'View products',
-        type: 'redirect',
-        style: 'primary'
-      }
-    ]
-  },
-  {
-    id: '3',
-    title: 'Billing cycle updated',
-    body: 'Your Pro plan has been renewed. Next invoice on April 24, 2026.',
-    status: 'unread',
-    createdAt: new Date(Date.now() - 1000 * 60 * 60 * 2).toISOString(),
-    actions: [
-      {
-        id: 'billing',
-        label: 'View billing',
-        type: 'redirect',
-        style: 'primary'
-      }
-    ]
-  },
-  {
-    id: '4',
-    title: 'Task assigned to you',
-    body: 'You have been assigned "Update dashboard analytics" on the Kanban board.',
+    id: 'clinical-safety-1',
+    title: 'Safety Rules Active (v1.0.0)',
+    body: 'Deterministic escalation rules and multilingual red-flag detector are monitoring all OPD intakes.',
     status: 'read',
-    createdAt: new Date(Date.now() - 1000 * 60 * 60 * 24).toISOString(),
-    actions: [
-      {
-        id: 'open',
-        label: 'Open kanban',
-        type: 'redirect',
-        style: 'primary'
-      }
-    ]
-  },
-  {
-    id: '5',
-    title: 'New message from Alex',
-    body: 'Alex sent you a message: "Hey, can we sync on the overview dashboard?"',
-    status: 'read',
-    createdAt: new Date(Date.now() - 1000 * 60 * 60 * 24 * 3).toISOString(),
-    actions: [
-      {
-        id: 'open-chat',
-        label: 'Open chat',
-        type: 'redirect',
-        style: 'primary'
-      }
-    ]
+    createdAt: new Date(Date.now() - 1000 * 60 * 15).toISOString(),
+    actions: [{ id: 'view-queue', label: 'Open Queue', type: 'redirect', style: 'primary' }]
   }
 ];
 
-export const useNotificationStore = create<NotificationState>()(
-  // To enable persistence across refreshes, uncomment the persist wrapper below:
-  // persist(
-  (set, get) => ({
-    notifications: mockNotifications,
+export const useNotificationStore = create<NotificationState>()((set, get) => ({
+  notifications: initialClinicalNotifications,
+  readIds: { 'clinical-safety-1': true },
 
-    markAsRead: (id) =>
-      set((state) => ({
-        notifications: state.notifications.map((n) =>
-          n.id === id ? { ...n, status: 'read' as const } : n
-        )
-      })),
+  syncFromQueue: (queue) => {
+    const readIds = get().readIds;
+    const derived: Notification[] = [];
 
-    markAllAsRead: () =>
-      set((state) => ({
+    for (const item of queue.items) {
+      if (item.is_abstained) {
+        const id = `abstain-${item.decision_id}`;
+        derived.push({
+          id,
+          title: `Abstention: ${item.token_id} Needs Reassessment`,
+          body: `Held at Level 2 (${item.recommended_department}). "${item.chief_complaint}"`,
+          status: readIds[id] ? 'read' : 'unread',
+          createdAt: item.enqueued_at,
+          actions: [{ id: 'open-triage', label: 'Re-measure', type: 'redirect', style: 'primary' }]
+        });
+      } else if (item.overdue_safety) {
+        const id = `overdue-${item.queue_entry_id}`;
+        derived.push({
+          id,
+          title: `Overdue SLA: ${item.token_id} (Level ${item.clinical_level})`,
+          body: `Waiting ${item.waiting_minutes} min in ${item.recommended_department}.`,
+          status: readIds[id] ? 'read' : 'unread',
+          createdAt: item.enqueued_at,
+          actions: [{ id: 'view-queue', label: 'View Queue', type: 'redirect', style: 'primary' }]
+        });
+      } else if (item.clinical_level <= 2 && item.queue_status === 'waiting') {
+        const id = `emerg-${item.decision_id}`;
+        derived.push({
+          id,
+          title: `Emergency L${item.clinical_level}: ${item.token_id}`,
+          body: `${item.recommended_department} · ${item.chief_complaint}`,
+          status: readIds[id] ? 'read' : 'unread',
+          createdAt: item.enqueued_at,
+          actions: [{ id: 'view-queue', label: 'Open Queue', type: 'redirect', style: 'primary' }]
+        });
+      }
+    }
+
+    if (derived.length === 0) {
+      derived.push(...initialClinicalNotifications);
+    }
+
+    set({ notifications: derived });
+  },
+
+  markAsRead: (id) =>
+    set((state) => ({
+      readIds: { ...state.readIds, [id]: true },
+      notifications: state.notifications.map((n) =>
+        n.id === id ? { ...n, status: 'read' as const } : n
+      )
+    })),
+
+  markAllAsRead: () =>
+    set((state) => {
+      const nextRead = { ...state.readIds };
+      for (const n of state.notifications) nextRead[n.id] = true;
+      return {
+        readIds: nextRead,
         notifications: state.notifications.map((n) => ({
           ...n,
           status: 'read' as const
         }))
-      })),
+      };
+    }),
 
-    removeNotification: (id) =>
-      set((state) => ({
-        notifications: state.notifications.filter((n) => n.id !== id)
-      })),
+  removeNotification: (id) =>
+    set((state) => ({
+      notifications: state.notifications.filter((n) => n.id !== id)
+    })),
 
-    addNotification: (notification) =>
-      set((state) => ({
-        notifications: [{ ...notification, status: 'unread' as const }, ...state.notifications]
-      })),
+  addNotification: (notification) =>
+    set((state) => ({
+      notifications: [{ ...notification, status: 'unread' as const }, ...state.notifications]
+    })),
 
-    unreadCount: () => get().notifications.filter((n) => n.status === 'unread').length
-  })
-  //   ,
-  //   { name: 'notifications' }
-  // )
-);
+  unreadCount: () => get().notifications.filter((n) => n.status === 'unread').length
+}));

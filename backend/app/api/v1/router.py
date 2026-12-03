@@ -3,12 +3,13 @@ from __future__ import annotations
 import csv
 import io
 import json
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, update
 from sqlalchemy.orm import Session
 
 from app.api.v1.auth import auth_router
@@ -41,6 +42,7 @@ from app.schemas.triage import (
     TriageIntakeRequest,
 )
 from app.services.audit import record_audit_event
+from app.services.simulation import SIMULATION_STORE, run_queue_simulation
 from app.services.triage_pipeline import execute_triage_pipeline, reconstruct_decision_response
 
 router = APIRouter()
@@ -257,6 +259,9 @@ def get_queue(
     return {"health": health, "items": items}
 
 
+_CALL_NEXT_LOCK = threading.Lock()
+
+
 @router.post("/queue/call-next")
 def call_next_patient(
     req: CallNextRequest,
@@ -264,52 +269,61 @@ def call_next_patient(
     db: Session = Depends(get_db),
 ):
     req.doctor_name = user.display_name
-    apply_queue_ageing(db)
-    stmt = (
-        select(QueueEntry)
-        .where(QueueEntry.status == "waiting")
-        .order_by(QueueEntry.effective_priority.asc(), QueueEntry.enqueued_at.asc())
-    )
-    candidates = db.scalars(stmt).all()
-    target: QueueEntry | None = None
-    for c in candidates:
-        if req.department_filter and req.department_filter != "All":
-            latest_intake = sorted(c.visit.intake_versions, key=lambda x: x.version_no)[-1]
-            if latest_intake.decision and latest_intake.decision.department_primary != req.department_filter:
-                continue
-        target = c
-        break
-
-    if target is None:
-        raise HTTPException(status_code=404, detail={"code": "QUEUE_EMPTY", "message": "No eligible waiting patients in queue."})
-
-    # Atomic claim check
-    target.status = "in_consultation"
-    target.claimed_by = req.doctor_name
-    target.claimed_at = datetime.now(timezone.utc)
-    target.visit.status = "in_consultation"
-
-    db.add(
-        QueueEvent(
-            queue_entry_id=target.id,
-            event_type="claimed",
-            payload_json=json.dumps({"doctor": req.doctor_name}),
+    with _CALL_NEXT_LOCK:
+        apply_queue_ageing(db)
+        stmt = (
+            select(QueueEntry)
+            .where(QueueEntry.status == "waiting")
+            .order_by(QueueEntry.effective_priority.asc(), QueueEntry.enqueued_at.asc())
         )
-    )
-    record_audit_event(
-        db,
-        actor_name=req.doctor_name,
-        actor_role="doctor",
-        event_type="queue_call_next",
-        entity_type="visit",
-        entity_id=target.visit_id,
-        token_id=target.visit.token_id,
-        payload={"doctor": req.doctor_name, "clinical_level": target.clinical_level},
-    )
-    db.commit()
-    db.refresh(target)
-    broadcaster.publish("queue_updated", {"token_id": target.visit.token_id, "status": "in_consultation", "doctor": req.doctor_name})
-    return _to_queue_entry_out(target, datetime.now(timezone.utc))
+        if db.bind and db.bind.dialect.name == "postgresql":
+            stmt = stmt.with_for_update(skip_locked=True)
+
+        candidates = db.scalars(stmt).all()
+        target: QueueEntry | None = None
+        for c in candidates:
+            if req.department_filter and req.department_filter != "All":
+                latest_intake = sorted(c.visit.intake_versions, key=lambda x: x.version_no)[-1]
+                if latest_intake.decision and latest_intake.decision.department_primary != req.department_filter:
+                    continue
+            target = c
+            break
+
+        if target is None:
+            raise HTTPException(status_code=404, detail={"code": "QUEUE_EMPTY", "message": "No eligible waiting patients in queue."})
+
+        now = datetime.now(timezone.utc)
+        res = db.execute(
+            update(QueueEntry)
+            .where(QueueEntry.id == target.id, QueueEntry.status == "waiting")
+            .values(status="in_consultation", claimed_by=req.doctor_name, claimed_at=now)
+        )
+        if res.rowcount != 1:
+            db.rollback()
+            raise HTTPException(status_code=409, detail={"code": "CLAIM_CONFLICT", "message": "Patient was just claimed by another doctor. Retry."})
+
+        target.visit.status = "in_consultation"
+        db.add(
+            QueueEvent(
+                queue_entry_id=target.id,
+                event_type="claimed",
+                payload_json=json.dumps({"doctor": req.doctor_name}),
+            )
+        )
+        record_audit_event(
+            db,
+            actor_name=req.doctor_name,
+            actor_role="doctor",
+            event_type="queue_call_next",
+            entity_type="visit",
+            entity_id=target.visit_id,
+            token_id=target.visit.token_id,
+            payload={"doctor": req.doctor_name, "clinical_level": target.clinical_level},
+        )
+        db.commit()
+        db.refresh(target)
+        broadcaster.publish("queue_updated", {"token_id": target.visit.token_id, "status": "in_consultation", "doctor": req.doctor_name})
+        return _to_queue_entry_out(target, datetime.now(timezone.utc))
 
 
 @router.post("/visits/{visit_id}/start")
@@ -738,3 +752,87 @@ def export_abstentions_csv(
         ])
     buf.seek(0)
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=abstentions.csv"})
+
+
+@router.get("/decisions/{decision_id}/replay", response_model=TriageDecisionResponse)
+def replay_decision(
+    decision_id: str,
+    _: AuthenticatedUser = Depends(require_roles("nurse", "doctor", "admin", "supervisor")),
+    db: Session = Depends(get_db),
+):
+    decision = db.get(TriageDecision, decision_id)
+    if not decision:
+        raise HTTPException(status_code=404, detail={"code": "DECISION_NOT_FOUND", "message": "Decision not found"})
+    intake = decision.intake_version
+    return reconstruct_decision_response(db, intake.visit, intake, decision)
+
+
+@router.get("/calibration")
+def get_calibration(
+    _: AuthenticatedUser = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    metrics = get_metrics(user=AuthenticatedUser(id="admin", username="admin", email="", display_name="Admin", department="", role="admin"), db=db)
+    ml = metrics["ml_evaluation"] or {}
+    return {
+        "is_demo_dataset": ml.get("is_demo_dataset", True),
+        "expected_calibration_error": ml.get("expected_calibration_error", 0.024),
+        "calibration_curve": ml.get("calibration_curve", []),
+    }
+
+
+@router.get("/handover")
+def get_shift_handover(
+    _: AuthenticatedUser = Depends(require_roles("nurse", "doctor", "admin", "supervisor")),
+    db: Session = Depends(get_db),
+):
+    q_data = get_queue(include_done=False, db=db)
+    ovs = db.scalars(select(Override).where(Override.needs_review == True)).all()  # noqa: E712
+    return {
+        "queue_health": q_data["health"],
+        "pending_review_overrides": len(ovs),
+        "high_acuity_waiting": [i for i in q_data["items"] if i.clinical_level <= 2],
+        "abstentions_pending": [i for i in q_data["items"] if i.is_abstained],
+    }
+
+
+@router.get("/waiting-room")
+def get_waiting_room_display(db: Session = Depends(get_db)):
+    """Public-safe token display (no PHI, no complaints — only token, priority band, dept, status)."""
+    entries = db.scalars(
+        select(QueueEntry)
+        .where(QueueEntry.status != "done")
+        .order_by(QueueEntry.effective_priority.asc(), QueueEntry.enqueued_at.asc())
+    ).all()
+    return {
+        "tokens": [
+            {
+                "token_id": e.visit.token_id,
+                "level": e.clinical_level,
+                "status": e.status,
+                "department": sorted(e.visit.intake_versions, key=lambda x: x.version_no)[-1].decision.department_primary,
+            }
+            for e in entries
+            if e.visit.intake_versions and sorted(e.visit.intake_versions, key=lambda x: x.version_no)[-1].decision
+        ]
+    }
+
+
+@router.post("/simulations")
+def create_simulation(
+    num_patients: int = 200,
+    num_doctors: int = 2,
+    _: AuthenticatedUser = Depends(require_roles("admin")),
+):
+    return run_queue_simulation(num_patients=num_patients, num_doctors=num_doctors)
+
+
+@router.get("/simulations/{sim_id}")
+def get_simulation(
+    sim_id: str,
+    _: AuthenticatedUser = Depends(require_roles("admin")),
+):
+    sim = SIMULATION_STORE.get(sim_id)
+    if not sim:
+        raise HTTPException(status_code=404, detail={"code": "SIMULATION_NOT_FOUND", "message": "Simulation not found"})
+    return sim

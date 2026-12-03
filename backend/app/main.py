@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import time
+import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.v1.router import router as v1_router
 from app.core.config import settings
@@ -30,6 +33,37 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def request_context_middleware(request: Request, call_next):
+    req_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    request.state.request_id = req_id
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = req_id
+    response.headers["X-Latency-Ms"] = str(max(1, int((time.perf_counter() - t0) * 1000)))
+    return response
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    req_id = getattr(request.state, "request_id", str(uuid.uuid4()))
+    if isinstance(exc.detail, dict):
+        code = exc.detail.get("code", "HTTP_ERROR")
+        message = exc.detail.get("message", "Request failed")
+    else:
+        code = "HTTP_ERROR"
+        message = str(exc.detail)
+    return JSONResponse(
+        status_code=exc.status_code,
+        headers={"X-Request-ID": req_id},
+        content={
+            "detail": exc.detail,
+            "error": {"code": code, "message": message, "request_id": req_id},
+        },
+    )
+
 
 app.include_router(v1_router, prefix=settings.api_prefix)
 
