@@ -1,15 +1,18 @@
 ﻿from __future__ import annotations
 
+import json
 import os
 from contextlib import nullcontext
 from dataclasses import asdict
 from functools import lru_cache, wraps
 from inspect import signature
+from pathlib import Path
 from threading import Lock
 from typing import TypeVar
 
 from google.cloud import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
+from google.oauth2 import service_account
 
 from app.core.config import settings
 from app.db.models import Document, QueueEvent
@@ -21,6 +24,21 @@ MUTABLE_COLLECTIONS = {"users", "sessions", "visits", "abstentions", "queue_entr
 
 @lru_cache
 def get_client() -> firestore.Client:
+    creds_json = os.getenv("GOOGLE_CREDENTIALS_JSON") or os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON")
+    if creds_json:
+        info = json.loads(creds_json)
+        creds = service_account.Credentials.from_service_account_info(info)
+        project = settings.firestore_project or info.get("project_id") or None
+        return firestore.Client(project=project, credentials=creds)
+
+    # Auto-detect Render Secret File if GOOGLE_APPLICATION_CREDENTIALS points elsewhere or is missing
+    gac = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+    if gac and not Path(gac).exists():
+        for fallback in (Path("/etc/secrets/firestore-key.json"), Path("firestore-key.json")):
+            if fallback.exists():
+                creds = service_account.Credentials.from_service_account_file(str(fallback))
+                return firestore.Client(project=settings.firestore_project or None, credentials=creds)
+
     return firestore.Client(project=settings.firestore_project or None)
 
 

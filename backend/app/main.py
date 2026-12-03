@@ -22,7 +22,10 @@ from app.services.seed import seed_demo_data_if_empty
 async def lifespan(_: FastAPI):
     load_validated_rules()
     if settings.seed_demo_data:
-        await run_in_threadpool(lambda: seed_demo_data_if_empty(get_db()))
+        try:
+            await run_in_threadpool(lambda: seed_demo_data_if_empty(get_db()))
+        except (DefaultCredentialsError, GoogleAPICallError) as exc:
+            print(f"[WARNING] Startup Firestore seeding skipped: {exc}")
     yield
 
 
