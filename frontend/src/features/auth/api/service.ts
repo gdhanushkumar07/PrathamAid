@@ -7,8 +7,14 @@ import type { AuthResult, SessionUser } from './types';
 /** The signed-in user, or null. Read by the root route's beforeLoad. */
 export const getCurrentUser = createServerFn({ method: 'GET' }).handler(
   async (): Promise<SessionUser | null> => {
-    const session = await getAppSession();
-    return session.user ?? null;
+    try {
+      const session = await getAppSession();
+      return session.user ?? null;
+    } catch {
+      // Demo mode: when SESSION_SECRET is not set on Vercel/preview, return null
+      // so the dashboard's demo user fallback takes over instead of crashing.
+      return null;
+    }
   }
 );
 
