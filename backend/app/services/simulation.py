@@ -16,7 +16,6 @@ SERVICE_TIME_BY_LEVEL_MINS = {
 }
 
 # In-memory simulation store for demo/audit retrieval
-SIMULATION_STORE: dict[str, dict[str, Any]] = {}
 
 
 def _percentile(values: list[float], p: float) -> float:
@@ -118,5 +117,4 @@ def run_queue_simulation(
         "fcfs": _simulate("fcfs"),
         "triage": _simulate("triage"),
     }
-    SIMULATION_STORE[sim_id] = result
     return result

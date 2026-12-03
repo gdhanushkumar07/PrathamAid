@@ -7,20 +7,22 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from google.api_core.exceptions import GoogleAPICallError
+from google.auth.exceptions import DefaultCredentialsError
+from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.router import router as v1_router
 from app.core.config import settings
-from app.db.database import Base, SessionLocal, engine
+from app.db.database import get_db
 from app.domain.rules.engine import load_validated_rules
 from app.services.seed import seed_demo_data_if_empty
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    Base.metadata.create_all(bind=engine)
     load_validated_rules()
-    with SessionLocal() as db:
-        seed_demo_data_if_empty(db)
+    if settings.seed_demo_data:
+        await run_in_threadpool(lambda: seed_demo_data_if_empty(get_db()))
     yield
 
 
@@ -65,6 +67,15 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     )
 
 
+@app.exception_handler(GoogleAPICallError)
+@app.exception_handler(DefaultCredentialsError)
+async def firestore_error_handler(request: Request, exc: Exception):
+    return await http_exception_handler(
+        request,
+        HTTPException(503, detail={"code": "FIRESTORE_UNAVAILABLE", "message": "Firestore is temporarily unavailable."}),
+    )
+
+
 app.include_router(v1_router, prefix=settings.api_prefix)
 
 
@@ -75,6 +86,7 @@ def healthz():
 
 @app.get("/readyz")
 def readyz():
+    get_db().state("audit")
     data, checksum = load_validated_rules()
     model_exists = (settings.model_artifact_dir / "model_bundle.pkl").exists()
     return {

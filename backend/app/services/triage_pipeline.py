@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
 
+from fastapi import HTTPException
+
+from app.db.database import Store
 from app.db.models import (
     Abstention,
     IntakeVersion,
@@ -21,7 +23,6 @@ from app.db.models import (
 )
 from app.domain.arbiter.arbiter import ABSTENTION_BANNER_TEXT, arbitrate_decision
 from app.domain.model.predictor import PRIORITY_LABELS, run_model_inference
-from app.domain.queue.manager import broadcaster
 from app.domain.redflags.detector import detect_red_flags
 from app.domain.rules.engine import evaluate_safety_rules
 from app.domain.text.normalizer import normalize_complaint
@@ -47,9 +48,10 @@ def _age_band(age_years: float) -> str:
     return "adult"
 
 
-def _next_token_id(db: Session) -> str:
-    count = db.scalar(select(func.count(Visit.id))) or 0
-    return f"OPD-{101 + count}"
+def _next_token_id(db: Store) -> str:
+    number = db.state("tokens").get("last", 100) + 1
+    db.set_state("tokens", {"last": number})
+    return f"OPD-{number}"
 
 
 def _build_response(
@@ -101,23 +103,27 @@ def _build_response(
 
 
 def execute_triage_pipeline(
-    db: Session,
+    db: Store,
     req: TriageIntakeRequest,
     *,
     idempotency_key: str | None = None,
     existing_visit: Visit | None = None,
+    actor_user_id: str | None = None,
     arrival_at_override: datetime | None = None,
 ) -> TriageDecisionResponse:
     t0 = time.perf_counter()
     idem = idempotency_key or str(uuid.uuid4())
 
-    # Idempotency check for new visits
-    if existing_visit is None and idempotency_key:
-        prev_visit = db.scalar(select(Visit).where(Visit.idempotency_key == idempotency_key))
-        if prev_visit and prev_visit.intake_versions:
-            latest_intake = sorted(prev_visit.intake_versions, key=lambda x: x.version_no)[-1]
-            if latest_intake.decision:
-                return reconstruct_decision_response(db, prev_visit, latest_intake, latest_intake.decision)
+    visit_key = hashlib.sha256(idem.encode("utf-8")).hexdigest()
+    if existing_visit is None:
+        prev_visit = db.get(Visit, visit_key)
+        if prev_visit:
+            original = next(iv for iv in prev_visit.intake_versions if iv.version_no == 1)
+            return reconstruct_decision_response(prev_visit, original, original.decision)
+    else:
+        queue = existing_visit.queue_entry
+        if not queue or queue.status not in {"waiting", "needs_reassessment"}:
+            raise HTTPException(409, "Only waiting visits can be re-measured")
 
     # 1. Data quality validation
     data_quality, norm_vitals = validate_intake_vitals(req)
@@ -163,24 +169,24 @@ def execute_triage_pipeline(
     # 7. Persist in transaction
     if existing_visit is None:
         patient = Patient(sex=req.sex)
-        db.add(patient)
-        db.flush()
+        db.create(patient)
 
         visit = Visit(
+            id=visit_key,
             patient_id=patient.id,
             token_id=_next_token_id(db),
             arrival_at=arrival_at_override or datetime.now(timezone.utc),
             idempotency_key=idem,
             status="needs_reassessment" if arbiter.is_abstained else "waiting",
         )
-        db.add(visit)
-        db.flush()
+        db.create(visit)
         version_no = 1
     else:
         visit = existing_visit
         max_ver = max((iv.version_no for iv in visit.intake_versions), default=0)
         version_no = max_ver + 1
         visit.status = "needs_reassessment" if arbiter.is_abstained else "waiting"
+        db.save(visit)
 
     intake = IntakeVersion(
         visit_id=visit.id,
@@ -199,13 +205,16 @@ def execute_triage_pipeline(
         medications_json=json.dumps(req.medications),
         entered_by=req.actor_name,
     )
-    db.add(intake)
-    db.flush()
+    db.create(intake)
 
     explanation_payload = {
         "signals": [s.model_dump() for s in model_pred.signals],
         "checked_and_not_present": checked_not_present,
         "language_info": lang_info,
+        "red_flags": [flag.model_dump() for flag in red_flags],
+        "fired_rules": [rule.model_dump() for rule in fired_rules],
+        "abstention_reasons": arbiter.abstention_reasons,
+        "queue_status": visit.status,
     }
     feature_snapshot = {
         "age_years": req.age_years,
@@ -216,6 +225,7 @@ def execute_triage_pipeline(
     }
 
     decision = TriageDecision(
+        id=intake.id,
         intake_version_id=intake.id,
         model_version=model_pred.model_version,
         rule_set_version=rule_version,
@@ -235,11 +245,10 @@ def execute_triage_pipeline(
         degraded_mode=arbiter.degraded_mode,
         is_demo_model=model_pred.is_demo_model,
     )
-    db.add(decision)
-    db.flush()
+    db.create(decision)
 
     for rf in red_flags:
-        db.add(
+        db.create(
             RedFlagHit(
                 decision_id=decision.id,
                 flag_code=rf.flag_code,
@@ -251,7 +260,7 @@ def execute_triage_pipeline(
         )
 
     for fr in fired_rules:
-        db.add(
+        db.create(
             RuleFiring(
                 decision_id=decision.id,
                 rule_code=fr.rule_id,
@@ -262,16 +271,18 @@ def execute_triage_pipeline(
         )
 
     if arbiter.is_abstained:
-        db.add(
+        db.create(
             Abstention(
+                id=decision.id,
                 decision_id=decision.id,
                 reasons_json=json.dumps(arbiter.abstention_reasons),
             )
         )
 
     queue_status = "needs_reassessment" if arbiter.is_abstained else "waiting"
-    if visit.queue_entry is None:
+    if existing_visit is None:
         q_entry = QueueEntry(
+            id=visit.id,
             visit_id=visit.id,
             decision_id=decision.id,
             clinical_level=arbiter.final_level,
@@ -280,9 +291,8 @@ def execute_triage_pipeline(
             status=queue_status,
             enqueued_at=arrival_at_override or datetime.now(timezone.utc),
         )
-        db.add(q_entry)
-        db.flush()
-        db.add(
+        db.create(q_entry)
+        db.create(
             QueueEvent(
                 queue_entry_id=q_entry.id,
                 event_type="enqueued",
@@ -290,12 +300,20 @@ def execute_triage_pipeline(
             )
         )
     else:
-        q_entry = visit.queue_entry
+        q_entry = queue
+        previous_abstention = db.get(Abstention, q_entry.decision_id)
+        if previous_abstention and previous_abstention.resolved_at is None:
+            previous_abstention.resolved_at = datetime.now(timezone.utc)
+            previous_abstention.resolution = "re_measured"
+            previous_abstention.resolved_by = req.actor_name
+            db.save(previous_abstention)
         q_entry.decision_id = decision.id
         q_entry.clinical_level = arbiter.final_level
         q_entry.effective_priority = arbiter.final_level
         q_entry.status = queue_status
-        db.add(
+        q_entry.ageing_promoted = False
+        db.save(q_entry)
+        db.create(
             QueueEvent(
                 queue_entry_id=q_entry.id,
                 event_type="level_changed",
@@ -306,6 +324,7 @@ def execute_triage_pipeline(
     record_audit_event(
         db,
         actor_name=req.actor_name,
+        actor_user_id=actor_user_id,
         actor_role=req.actor_role,
         event_type="triage_decision" if version_no == 1 else "re_measure_decision",
         entity_type="visit",
@@ -326,12 +345,7 @@ def execute_triage_pipeline(
         },
     )
 
-    db.commit()
-    db.refresh(visit)
-    db.refresh(intake)
-    db.refresh(decision)
 
-    broadcaster.publish("queue_updated", {"token_id": visit.token_id, "level": decision.final_level, "status": queue_status})
 
     return _build_response(
         visit=visit,
@@ -349,7 +363,6 @@ def execute_triage_pipeline(
 
 
 def reconstruct_decision_response(
-    db: Session,
     visit: Visit,
     intake: IntakeVersion,
     decision: TriageDecision,
@@ -360,30 +373,8 @@ def reconstruct_decision_response(
     checked_not_present = expl.get("checked_and_not_present", [])
     lang_info = expl.get("language_info", {})
 
-    red_flags = [
-        RedFlagHitOut(
-            flag_code=rf.flag_code,
-            label=rf.label,
-            origin=rf.origin,  # type: ignore[arg-type]
-            matched_text=rf.matched_text,
-            score=rf.score,
-        )
-        for rf in decision.red_flag_hits
-    ]
-    fired_rules = [
-        RuleFiringOut(
-            rule_id=fr.rule_code,
-            name=fr.rule_name,
-            trigger_description="",
-            min_level=fr.min_level,
-            source_citation="PRD Section 5.3 (Provisional)",
-            verified=False,
-            evidence=json.loads(fr.evidence_json),
-        )
-        for fr in decision.rule_firings
-    ]
-    abst_reasons = json.loads(decision.abstention.reasons_json) if decision.abstention else []
-    q_status = visit.queue_entry.status if visit.queue_entry else "waiting"
+    red_flags = [RedFlagHitOut(**flag) for flag in expl["red_flags"]]
+    fired_rules = [RuleFiringOut(**rule) for rule in expl["fired_rules"]]
 
     return _build_response(
         visit=visit,
@@ -395,6 +386,6 @@ def reconstruct_decision_response(
         fired_rules=fired_rules,
         signals=signals,
         lang_info=lang_info,
-        abstention_reasons=abst_reasons,
-        queue_status=q_status,
+        abstention_reasons=expl["abstention_reasons"],
+        queue_status=expl["queue_status"],
     )

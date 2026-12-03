@@ -4,8 +4,6 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
 
 from app.core.security import (
     SESSION_COOKIE_NAME,
@@ -16,7 +14,7 @@ from app.core.security import (
     require_roles,
     verify_password,
 )
-from app.db.database import get_db
+from app.db.database import Store, atomic, get_db
 from app.db.models import User, UserSession
 from app.services.audit import record_audit_event
 
@@ -46,11 +44,10 @@ class LoginResponse(BaseModel):
 
 
 @auth_router.post("/login", response_model=LoginResponse)
-def login(req: LoginRequest, response: Response, db: Session = Depends(get_db)):
+@atomic
+def login(req: LoginRequest, response: Response, db: Store = Depends(get_db)):
     ident = req.identifier.strip().lower()
-    user = db.scalar(
-        select(User).where(or_(User.email == ident, User.username == ident))
-    )
+    user = db.first(User, equal=("email", ident)) or db.first(User, equal=("username", ident))
     if not user or not verify_password(req.password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -75,13 +72,13 @@ def login(req: LoginRequest, response: Response, db: Session = Depends(get_db)):
     record_audit_event(
         db,
         actor_name=user.display_name,
+        actor_user_id=user.id,
         actor_role=user.role.name,
         event_type="user_login",
         entity_type="user",
         entity_id=user.id,
         payload={"username": user.username, "role": user.role.name},
     )
-    db.commit()
 
     return LoginResponse(
         user=UserOut(
@@ -99,9 +96,10 @@ def login(req: LoginRequest, response: Response, db: Session = Depends(get_db)):
 
 
 @auth_router.post("/logout")
+@atomic
 def logout(
     response: Response,
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
     prathamaid_session: str | None = Cookie(default=None),
     authorization: str | None = Header(default=None),
 ):
@@ -112,10 +110,10 @@ def logout(
         raw_token = prathamaid_session
 
     if raw_token:
-        sess = db.scalar(select(UserSession).where(UserSession.token_hash == hash_session_token(raw_token)))
+        sess = db.get(UserSession, hash_session_token(raw_token))
         if sess and sess.ended_at is None:
             sess.ended_at = datetime.now(timezone.utc)
-            db.commit()
+            db.save(sess)
 
     response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     return {"status": "signed_out"}
@@ -136,9 +134,9 @@ def me(user: AuthenticatedUser = Depends(get_current_user)):
 @auth_router.get("/users")
 def list_users(
     _: AuthenticatedUser = Depends(require_roles("admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
-    users = db.scalars(select(User)).all()
+    users = db.list(User)
     return {
         "items": [
             UserOut(
@@ -156,10 +154,11 @@ def list_users(
 
 
 @auth_router.post("/users/{user_id}/toggle-active")
+@atomic
 def toggle_user_active(
     user_id: str,
     admin_user: AuthenticatedUser = Depends(require_roles("admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
     target = db.get(User, user_id)
     if not target:
@@ -167,14 +166,15 @@ def toggle_user_active(
     if target.id == admin_user.id:
         raise HTTPException(status_code=400, detail={"code": "SELF_DISABLE", "message": "Cannot disable your own active admin account."})
     target.is_active = not target.is_active
+    db.save(target)
     record_audit_event(
         db,
         actor_name=admin_user.display_name,
+        actor_user_id=admin_user.id,
         actor_role=admin_user.role,
         event_type="user_status_changed",
         entity_type="user",
         entity_id=target.id,
         payload={"target_username": target.username, "is_active": target.is_active},
     )
-    db.commit()
     return {"id": target.id, "is_active": target.is_active}

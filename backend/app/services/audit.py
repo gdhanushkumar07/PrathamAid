@@ -4,14 +4,13 @@ import hashlib
 import json
 from typing import Any
 
-from sqlalchemy import desc, select
-from sqlalchemy.orm import Session
 
+from app.db.database import Store
 from app.db.models import AuditEvent
 
 
 def record_audit_event(
-    db: Session,
+    db: Store,
     *,
     actor_name: str,
     actor_role: str,
@@ -20,15 +19,16 @@ def record_audit_event(
     entity_id: str,
     payload: dict[str, Any],
     token_id: str | None = None,
+    actor_user_id: str | None = None,
 ) -> AuditEvent:
-    last = db.scalars(select(AuditEvent).order_by(desc(AuditEvent.at)).limit(1)).first()
-    prev_hash = last.row_hash if last else "GENESIS"
+    prev_hash = db.state("audit").get("row_hash", "GENESIS")
     payload_str = json.dumps(payload, sort_keys=True, default=str)
-    raw = f"{prev_hash}|{actor_name}|{actor_role}|{event_type}|{entity_type}|{entity_id}|{payload_str}"
+    raw = f"{prev_hash}|{actor_user_id or ''}|{actor_name}|{actor_role}|{event_type}|{entity_type}|{entity_id}|{payload_str}"
     row_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     ev = AuditEvent(
         actor_name=actor_name,
+        actor_user_id=actor_user_id,
         actor_role=actor_role,
         event_type=event_type,
         entity_type=entity_type,
@@ -38,5 +38,6 @@ def record_audit_event(
         prev_hash=prev_hash,
         row_hash=row_hash,
     )
-    db.add(ev)
+    db.create(ev)
+    db.set_state("audit", {"row_hash": row_hash})
     return ev

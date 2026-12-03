@@ -9,49 +9,40 @@ PrathamAid is a safety-first clinical decision-support platform built for high-v
 ```text
 PrathamAid/
 ├── frontend/          # TanStack Start + React 19 + TypeScript + Tailwind v4 UI
-├── backend/           # Python 3.12 + FastAPI + Pydantic v2 + SQLAlchemy + SSE
+├── backend/           # Python 3.12 + FastAPI + Pydantic v2 + Firestore + SSE
 ├── ml/                # Phase 0 audit, feature pipeline, 3-head training & evaluation adapter
 ├── rules/             # Declarative YAML safety escalation rules + JSON Schema
 ├── lexicon/           # Multilingual red-flag & negation lexicons (EN / HI / TE / translit)
 ├── config/            # Asymmetric cost matrix (20x miss penalty) & operational thresholds
-├── docker-compose.yml # Full stack (PostgreSQL 16 + FastAPI + Frontend)
+├── docker-compose.yml # Full stack (Firestore emulator + FastAPI + Frontend)
 └── PRD.md             # Product Requirements Document
 ```
 
 ## Running Locally
 
-### 1. Start the Backend API (port `8000`)
-
-```bash
-cd backend
-.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
-
-### 2. Start the Frontend (port `3000`)
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-Open `http://localhost:3000` for the PrathamAid homepage, and click **Get Started** or **Launch PrathamAid** to enter `/dashboard`. Use the **Role Switcher** in the header to switch between **Triage Nurse**, **OPD Doctor**, and **Admin / Auditor**.
-
-### 3. Docker Compose (PostgreSQL 16 + FastAPI + Frontend)
+Run the frontend, API, and local Firestore emulator from the repository root.
 
 ```bash
 docker compose up --build
 ```
 
-### 4. Verification & Tests
+Open `http://localhost:3000`. The API is at `http://localhost:8000/api/v1` and its readiness check is at `http://localhost:8000/readyz`. The Compose emulator stores data in memory and starts fresh when its process restarts.
 
-```bash
-# Backend safety & API tests
-cd backend && .venv/bin/pytest -v
+To run the API directly on Windows PowerShell, start Firestore with `docker compose up -d firestore` or start the [Google Cloud Firestore emulator](https://docs.cloud.google.com/firestore/native/docs/emulator) on port 8080. Then run these commands from the repository root.
 
-# Frontend typecheck & production build
-cd frontend && npm run build
+```powershell
+python -m pip install -r backend/requirements.txt
+$env:FIRESTORE_PROJECT = "demo-prathamaid"
+$env:FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080"
+$env:SEED_DEMO_DATA = "true"
+python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
 ```
+
+For a hosted synthetic demo, create a Native mode Firestore database with the default database ID. Set `FIRESTORE_PROJECT` and configure [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials) for the backend service identity. Remove `FIRESTORE_EMULATOR_HOST` and configure the `DEMO_*_PASSWORD` values before explicitly enabling `SEED_DEMO_DATA` in a dedicated demo project. The frontend connects through the API. Legacy SQLite and PostgreSQL records require a separate migration.
+
+### Backend tests
+
+With the emulator running and `FIRESTORE_EMULATOR_HOST` set, run `python -m pytest backend/tests -v` from the repository root. The API tests use isolated emulator project IDs.
 
 ## Demo Accounts (Hackathon Presentation)
 
@@ -62,4 +53,4 @@ cd frontend && npm run build
 | Admin | `admin@prathamaid.org` / `admin` | `Admin@123` | `admin` | `/dashboard/overview` |
 | Shift Supervisor | `supervisor@prathamaid.org` / `supervisor` | `Supervisor@123` | `supervisor` | `/dashboard/overview` |
 
-> **Production Hardening Notes**: Demo credentials are seeded for synthetic hackathon evaluation only. For hospital deployment, set `SESSION_SECRET` (`openssl rand -base64 32`), `DEMO_*_PASSWORD` env vars, enable TLS/HTTPS, integrate hospital SSO/OTP, and configure PostgreSQL 16 with row-level audit immutability triggers.
+> Use synthetic data only. A clinician makes the final decision. The demo uses application-level append-only audit writes. Restrict cloud database access to the backend service identity.

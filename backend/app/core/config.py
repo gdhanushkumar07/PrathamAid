@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
@@ -16,10 +15,8 @@ class Settings(BaseSettings):
     app_name: str = "PrathamAid OPD Triage API"
     app_version: str = "1.0.0"
     api_prefix: str = "/api/v1"
-    database_url: str = os.getenv(
-        "DATABASE_URL",
-        f"sqlite:///{(BACKEND_DIR / 'prathamaid.db').as_posix()}",
-    )
+    firestore_project: str = ""
+    seed_demo_data: bool = False
     cors_origins: list[str] = [
         "http://localhost:3000",
         "http://127.0.0.1:3000",

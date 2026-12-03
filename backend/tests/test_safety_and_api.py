@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -8,7 +7,6 @@ from fastapi.testclient import TestClient
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
-os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
 from app.domain.rules.engine import SafeRuleEvaluator, load_validated_rules  # noqa: E402
 from app.main import app  # noqa: E402
@@ -47,7 +45,7 @@ def test_yaml_rules_schema_and_self_tests():
         assert SafeRuleEvaluator(neg_ctx, set(neg.get("flags", []))).evaluate(rule["condition"]) is False
 
 
-def test_rbac_and_triage_workflow_for_all_roles():
+def test_rbac_and_triage_workflow_for_all_roles(firestore_emulator):
     with TestClient(app) as client:
         # Unauthenticated request must fail with 401
         assert client.get("/api/v1/queue").status_code == 401
@@ -97,6 +95,10 @@ def test_rbac_and_triage_workflow_for_all_roles():
             json={"new_level": 3, "reason_code": "chronic_baseline", "reason_text": "ECG normal, musculoskeletal."},
         )
         assert ov_ok.status_code == 200
+
+        replay = client.get(f"/api/v1/decisions/{data['decision_id']}/replay", headers=nurse_hdr)
+        assert replay.status_code == 200
+        assert replay.json() == data
 
         # 2. DOCTOR: sign in, call next, complete, blocked from triage & admin rules
         doc_tok = _login(client, "doctor@prathamaid.org", "Doctor@123")

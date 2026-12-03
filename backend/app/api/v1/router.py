@@ -1,34 +1,32 @@
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
-import threading
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import desc, select, update
-from sqlalchemy.orm import Session
 
 from app.api.v1.auth import auth_router
 from app.core.config import settings
 from app.core.security import AuthenticatedUser, require_roles
-from app.db.database import get_db
+from app.db.database import Store, atomic, get_db
 from app.db.models import (
     Abstention,
     AuditEvent,
-    IntakeVersion,
     Override,
     QueueEntry,
     QueueEvent,
     RuleFiring,
+    SimulationResult,
     TriageDecision,
     Visit,
 )
 from app.domain.model.predictor import PRIORITY_LABELS
-from app.domain.queue.manager import apply_queue_ageing, broadcaster, is_overdue_safety
+from app.domain.queue.manager import apply_queue_ageing, is_overdue_safety
 from app.domain.rules.engine import load_validated_rules
 from app.schemas.triage import (
     CallNextRequest,
@@ -42,7 +40,7 @@ from app.schemas.triage import (
     TriageIntakeRequest,
 )
 from app.services.audit import record_audit_event
-from app.services.simulation import SIMULATION_STORE, run_queue_simulation
+from app.services.simulation import run_queue_simulation
 from app.services.triage_pipeline import execute_triage_pipeline, reconstruct_decision_response
 
 router = APIRouter()
@@ -50,38 +48,41 @@ router.include_router(auth_router)
 
 
 @router.post("/triage", response_model=TriageDecisionResponse)
+@atomic
 def submit_triage(
     req: TriageIntakeRequest,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     user: AuthenticatedUser = Depends(require_roles("nurse", "admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
     req.actor_name = user.display_name
     req.actor_role = user.role  # type: ignore[assignment]
-    return execute_triage_pipeline(db, req, idempotency_key=idempotency_key)
+    return execute_triage_pipeline(db, req, idempotency_key=idempotency_key, actor_user_id=user.id)
 
 
 @router.post("/visits/{visit_id}/re-measure", response_model=TriageDecisionResponse)
+@atomic
 def remeasure_visit(
     visit_id: str,
     req: TriageIntakeRequest,
     user: AuthenticatedUser = Depends(require_roles("nurse", "admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
     visit = db.get(Visit, visit_id)
     if not visit:
         raise HTTPException(status_code=404, detail={"code": "VISIT_NOT_FOUND", "message": "Visit not found"})
     req.actor_name = user.display_name
     req.actor_role = user.role  # type: ignore[assignment]
-    return execute_triage_pipeline(db, req, existing_visit=visit)
+    return execute_triage_pipeline(db, req, existing_visit=visit, actor_user_id=user.id)
 
 
 @router.post("/decisions/{decision_id}/override", response_model=OverrideResponse)
+@atomic
 def override_decision(
     decision_id: str,
     req: OverrideRequest,
     user: AuthenticatedUser = Depends(require_roles("nurse", "admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
     req.actor_name = user.display_name
     req.actor_role = user.role  # type: ignore[assignment]
@@ -89,7 +90,12 @@ def override_decision(
     if not decision:
         raise HTTPException(status_code=404, detail={"code": "DECISION_NOT_FOUND", "message": "Decision not found"})
 
-    from_level = decision.final_level
+    visit = decision.intake_version.visit
+    q_entry = visit.queue_entry
+    if not q_entry or q_entry.decision_id != decision.id or q_entry.status not in {"waiting", "needs_reassessment"}:
+        raise HTTPException(409, "Only the current decision for a waiting visit can be overridden")
+
+    from_level = q_entry.clinical_level
     to_level = req.new_level
     if from_level == to_level:
         raise HTTPException(status_code=400, detail={"code": "NO_CHANGE", "message": "New level must differ from current level"})
@@ -116,35 +122,33 @@ def override_decision(
         actor_role=req.actor_role,
         needs_review=needs_review,
     )
-    db.add(ov)
-    db.flush()
+    db.create(ov)
 
-    decision.final_level = to_level
-    if decision.is_abstained and decision.abstention:
-        decision.is_abstained = False
-        decision.abstention.resolved_at = datetime.now(timezone.utc)
-        decision.abstention.resolution = "overridden"
-        decision.abstention.resolved_by = req.actor_name
+    abstention = decision.abstention
+    if abstention and abstention.resolved_at is None:
+        abstention.resolved_at = datetime.now(timezone.utc)
+        abstention.resolution = "overridden"
+        abstention.resolved_by = req.actor_name
+        db.save(abstention)
 
-    visit = decision.intake_version.visit
-    q_entry = visit.queue_entry
-    if q_entry:
-        q_entry.clinical_level = to_level
-        q_entry.effective_priority = to_level
-        if q_entry.status == "needs_reassessment":
-            q_entry.status = "waiting"
-        visit.status = q_entry.status
-        db.add(
-            QueueEvent(
-                queue_entry_id=q_entry.id,
-                event_type="level_changed",
-                payload_json=json.dumps({"from": from_level, "to": to_level, "direction": direction}),
-            )
-        )
+    q_entry.clinical_level = to_level
+    q_entry.effective_priority = to_level
+    q_entry.ageing_promoted = False
+    if q_entry.status == "needs_reassessment":
+        q_entry.status = "waiting"
+    visit.status = q_entry.status
+    db.save(q_entry)
+    db.save(visit)
+    db.create(QueueEvent(
+        queue_entry_id=q_entry.id,
+        event_type="level_changed",
+        payload_json=json.dumps({"from": from_level, "to": to_level, "direction": direction}),
+    ))
 
     record_audit_event(
         db,
         actor_name=req.actor_name,
+        actor_user_id=user.id,
         actor_role=req.actor_role,
         event_type="triage_override",
         entity_type="decision",
@@ -160,8 +164,6 @@ def override_decision(
         },
     )
 
-    db.commit()
-    broadcaster.publish("queue_updated", {"token_id": visit.token_id, "level": to_level, "status": q_entry.status if q_entry else "waiting"})
 
     return OverrideResponse(
         override_id=ov.id,
@@ -172,16 +174,16 @@ def override_decision(
         direction=direction,  # type: ignore[arg-type]
         overridden_below_rule=overridden_below_rule,
         needs_review=needs_review,
-        queue_status=(q_entry.status if q_entry else "waiting"),  # type: ignore[arg-type]
+        queue_status=(q_entry.status),  # type: ignore[arg-type]
         message="Urgency override recorded and queue updated.",
     )
 
 
 def _to_queue_entry_out(q: QueueEntry, now: datetime) -> QueueEntryOut:
     visit = q.visit
-    latest_intake = sorted(visit.intake_versions, key=lambda x: x.version_no)[-1]
-    decision = latest_intake.decision
-    assert decision is not None
+    decision = q._store.get(TriageDecision, q.decision_id)
+    latest_intake = decision.intake_version
+    explanation = json.loads(decision.explanation_json)
     enq = q.enqueued_at if q.enqueued_at.tzinfo else q.enqueued_at.replace(tzinfo=timezone.utc)
     wait_mins = max(0.0, round((now - enq).total_seconds() / 60.0, 1))
 
@@ -202,29 +204,9 @@ def _to_queue_entry_out(q: QueueEntry, now: datetime) -> QueueEntryOut:
         waiting_minutes=wait_mins,
         overdue_safety=q.status in ("waiting", "needs_reassessment") and is_overdue_safety(q.clinical_level, wait_mins),
         ageing_promoted=q.ageing_promoted,
-        is_abstained=decision.is_abstained,
-        red_flags=[
-            RedFlagHitOut(
-                flag_code=rf.flag_code,
-                label=rf.label,
-                origin=rf.origin,  # type: ignore[arg-type]
-                matched_text=rf.matched_text,
-                score=rf.score,
-            )
-            for rf in decision.red_flag_hits
-        ],
-        fired_rules=[
-            RuleFiringOut(
-                rule_id=fr.rule_code,
-                name=fr.rule_name,
-                trigger_description="",
-                min_level=fr.min_level,
-                source_citation="PRD Section 5.3 (Provisional)",
-                verified=False,
-                evidence=json.loads(fr.evidence_json),
-            )
-            for fr in decision.rule_firings
-        ],
+        is_abstained=q.status == "needs_reassessment",
+        red_flags=[RedFlagHitOut(**flag) for flag in explanation["red_flags"]],
+        fired_rules=[RuleFiringOut(**rule) for rule in explanation["fired_rules"]],
         data_quality_badge=decision.data_quality,  # type: ignore[arg-type]
         queue_status=q.status,  # type: ignore[arg-type]
         assigned_doctor=q.claimed_by,
@@ -236,14 +218,10 @@ def _to_queue_entry_out(q: QueueEntry, now: datetime) -> QueueEntryOut:
 def get_queue(
     include_done: bool = False,
     _: AuthenticatedUser = Depends(require_roles("nurse", "doctor", "admin", "supervisor")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
-    apply_queue_ageing(db)
-    stmt = select(QueueEntry)
-    if not include_done:
-        stmt = stmt.where(QueueEntry.status != "done")
-    stmt = stmt.order_by(QueueEntry.effective_priority.asc(), QueueEntry.enqueued_at.asc())
-    entries = db.scalars(stmt).all()
+    db.run(apply_queue_ageing)
+    entries = _ordered_queue(db, include_done=include_done)
     now = datetime.now(timezone.utc)
     items = [_to_queue_entry_out(e, now) for e in entries]
 
@@ -259,154 +237,181 @@ def get_queue(
     return {"health": health, "items": items}
 
 
-_CALL_NEXT_LOCK = threading.Lock()
+def _ordered_queue(db: Store, *, waiting_only: bool = False, include_done: bool = False) -> list[QueueEntry]:
+    if waiting_only:
+        entries = db.list(QueueEntry, equal=("status", "waiting"))
+    elif include_done:
+        entries = db.list(QueueEntry)
+    else:
+        entries = [
+            entry
+            for status in ("waiting", "needs_reassessment", "in_consultation")
+            for entry in db.list(QueueEntry, equal=("status", status))
+        ]
+    return sorted(entries, key=lambda entry: (
+        entry.effective_priority, entry.clinical_level != entry.effective_priority, entry.enqueued_at, entry.id
+    ))
 
 
 @router.post("/queue/call-next")
+@atomic
 def call_next_patient(
     req: CallNextRequest,
     user: AuthenticatedUser = Depends(require_roles("doctor", "admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
     req.doctor_name = user.display_name
-    with _CALL_NEXT_LOCK:
-        apply_queue_ageing(db)
-        stmt = (
-            select(QueueEntry)
-            .where(QueueEntry.status == "waiting")
-            .order_by(QueueEntry.effective_priority.asc(), QueueEntry.enqueued_at.asc())
-        )
-        if db.bind and db.bind.dialect.name == "postgresql":
-            stmt = stmt.with_for_update(skip_locked=True)
+    candidates = _ordered_queue(db, waiting_only=True)
+    apply_queue_ageing(db, candidates)
+    candidates.sort(key=lambda entry: (
+        entry.effective_priority, entry.ageing_promoted, entry.enqueued_at, entry.id
+    ))
+    target = next((
+        entry for entry in candidates
+        if not req.department_filter or req.department_filter == "All"
+        or db.get(TriageDecision, entry.decision_id).department_primary == req.department_filter
+    ), None)
+    if target is None:
+        raise HTTPException(404, detail={"code": "QUEUE_EMPTY", "message": "No eligible waiting patients in queue."})
 
-        candidates = db.scalars(stmt).all()
-        target: QueueEntry | None = None
-        for c in candidates:
-            if req.department_filter and req.department_filter != "All":
-                latest_intake = sorted(c.visit.intake_versions, key=lambda x: x.version_no)[-1]
-                if latest_intake.decision and latest_intake.decision.department_primary != req.department_filter:
-                    continue
-            target = c
-            break
-
-        if target is None:
-            raise HTTPException(status_code=404, detail={"code": "QUEUE_EMPTY", "message": "No eligible waiting patients in queue."})
-
-        now = datetime.now(timezone.utc)
-        res = db.execute(
-            update(QueueEntry)
-            .where(QueueEntry.id == target.id, QueueEntry.status == "waiting")
-            .values(status="in_consultation", claimed_by=req.doctor_name, claimed_at=now)
+    target.status = "in_consultation"
+    target.claimed_by = req.doctor_name
+    target.claimed_by_user_id = user.id
+    target.claimed_at = datetime.now(timezone.utc)
+    visit = target.visit
+    visit.status = "in_consultation"
+    db.save(target)
+    db.save(visit)
+    db.create(
+        QueueEvent(
+            queue_entry_id=target.id,
+            event_type="claimed",
+            payload_json=json.dumps({"doctor": req.doctor_name}),
         )
-        if res.rowcount != 1:
-            db.rollback()
-            raise HTTPException(status_code=409, detail={"code": "CLAIM_CONFLICT", "message": "Patient was just claimed by another doctor. Retry."})
-
-        target.visit.status = "in_consultation"
-        db.add(
-            QueueEvent(
-                queue_entry_id=target.id,
-                event_type="claimed",
-                payload_json=json.dumps({"doctor": req.doctor_name}),
-            )
-        )
-        record_audit_event(
-            db,
-            actor_name=req.doctor_name,
-            actor_role="doctor",
-            event_type="queue_call_next",
-            entity_type="visit",
-            entity_id=target.visit_id,
-            token_id=target.visit.token_id,
-            payload={"doctor": req.doctor_name, "clinical_level": target.clinical_level},
-        )
-        db.commit()
-        db.refresh(target)
-        broadcaster.publish("queue_updated", {"token_id": target.visit.token_id, "status": "in_consultation", "doctor": req.doctor_name})
-        return _to_queue_entry_out(target, datetime.now(timezone.utc))
+    )
+    record_audit_event(
+        db,
+        actor_name=req.doctor_name,
+        actor_user_id=user.id,
+        actor_role=user.role,
+        event_type="queue_call_next",
+        entity_type="visit",
+        entity_id=target.visit_id,
+        token_id=visit.token_id,
+        payload={"doctor": req.doctor_name, "clinical_level": target.clinical_level},
+    )
+    return _to_queue_entry_out(target, datetime.now(timezone.utc))
 
 
 @router.post("/visits/{visit_id}/start")
+@atomic
 def start_consultation(
     visit_id: str,
     req: ConsultationActionRequest,
     user: AuthenticatedUser = Depends(require_roles("doctor", "admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
     req.doctor_name = user.display_name
     visit = db.get(Visit, visit_id)
     if not visit or not visit.queue_entry:
         raise HTTPException(status_code=404, detail={"code": "VISIT_NOT_FOUND", "message": "Visit not found"})
     q = visit.queue_entry
-    if q.status == "in_consultation" and q.claimed_by != req.doctor_name:
+    if q.status == "in_consultation" and q.claimed_by_user_id != user.id:
         raise HTTPException(status_code=409, detail={"code": "ALREADY_CLAIMED", "message": f"Already claimed by {q.claimed_by}"})
+    if q.status == "done":
+        raise HTTPException(409, "Visit is already complete")
+    if q.status == "in_consultation":
+        return _to_queue_entry_out(q, datetime.now(timezone.utc))
     if q.status == "needs_reassessment":
         raise HTTPException(status_code=409, detail={"code": "NEEDS_REASSESSMENT", "message": "Patient requires nurse reassessment before consultation."})
 
     q.status = "in_consultation"
     q.claimed_by = req.doctor_name
+    q.claimed_by_user_id = user.id
     q.claimed_at = datetime.now(timezone.utc)
     visit.status = "in_consultation"
-    db.add(QueueEvent(queue_entry_id=q.id, event_type="claimed", payload_json=json.dumps({"doctor": req.doctor_name})))
+    db.save(q)
+    db.save(visit)
+    db.create(QueueEvent(queue_entry_id=q.id, event_type="claimed", payload_json=json.dumps({"doctor": req.doctor_name})))
     record_audit_event(
         db,
         actor_name=req.doctor_name,
-        actor_role="doctor",
+        actor_user_id=user.id,
+        actor_role=user.role,
         event_type="consultation_started",
         entity_type="visit",
         entity_id=visit.id,
         token_id=visit.token_id,
         payload={"doctor": req.doctor_name},
     )
-    db.commit()
-    broadcaster.publish("queue_updated", {"token_id": visit.token_id, "status": "in_consultation"})
     return _to_queue_entry_out(q, datetime.now(timezone.utc))
 
 
 @router.post("/visits/{visit_id}/complete")
+@atomic
 def complete_consultation(
     visit_id: str,
     req: ConsultationActionRequest,
     user: AuthenticatedUser = Depends(require_roles("doctor", "admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
     req.doctor_name = user.display_name
     visit = db.get(Visit, visit_id)
     if not visit or not visit.queue_entry:
         raise HTTPException(status_code=404, detail={"code": "VISIT_NOT_FOUND", "message": "Visit not found"})
     q = visit.queue_entry
+    if q.status == "done" and q.claimed_by_user_id == user.id:
+        return {"status": "completed", "visit_id": visit.id, "token_id": visit.token_id}
+    if q.status != "in_consultation" or q.claimed_by_user_id != user.id:
+        raise HTTPException(409, "Only the assigned doctor can complete an active consultation")
     q.status = "done"
     visit.status = "completed"
     visit.completed_at = datetime.now(timezone.utc)
-    db.add(QueueEvent(queue_entry_id=q.id, event_type="completed", payload_json=json.dumps({"doctor": req.doctor_name, "notes": req.notes})))
+    db.save(q)
+    db.save(visit)
+    db.create(QueueEvent(queue_entry_id=q.id, event_type="completed", payload_json=json.dumps({"doctor": req.doctor_name, "notes": req.notes})))
     record_audit_event(
         db,
         actor_name=req.doctor_name,
-        actor_role="doctor",
+        actor_user_id=user.id,
+        actor_role=user.role,
         event_type="consultation_completed",
         entity_type="visit",
         entity_id=visit.id,
         token_id=visit.token_id,
         payload={"doctor": req.doctor_name, "notes": req.notes},
     )
-    db.commit()
-    broadcaster.publish("queue_updated", {"token_id": visit.token_id, "status": "done"})
     return {"status": "completed", "visit_id": visit.id, "token_id": visit.token_id}
 
 
 @router.get("/stream/queue")
-async def stream_queue():
+async def stream_queue(db: Store = Depends(get_db)):
     async def event_generator():
-        q = broadcaster.subscribe()
-        try:
-            yield f"data: {json.dumps({'event': 'connected'})}\n\n"
-            while True:
-                msg = await q.get()
-                yield f"data: {msg}\n\n"
-        finally:
-            broadcaster.unsubscribe(q)
+        loop = asyncio.get_running_loop()
+        changed = asyncio.Event()
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+        def on_snapshot(_snapshots, _changes, _read_time):
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(changed.set)
+
+        watch = db.client.collection("_state").document("queue").on_snapshot(on_snapshot)
+        try:
+            yield 'data: {"event":"connected"}\n\n'
+            while True:
+                try:
+                    await asyncio.wait_for(changed.wait(), timeout=15)
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+                else:
+                    changed.clear()
+                    yield 'data: {"event":"queue_updated"}\n\n'
+        finally:
+            await asyncio.to_thread(watch.unsubscribe)
+
+    return StreamingResponse(
+        event_generator(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/patients")
@@ -414,9 +419,9 @@ def list_patients(
     search: str = Query(default=""),
     level: int | None = Query(default=None),
     _: AuthenticatedUser = Depends(require_roles("nurse", "doctor", "admin", "supervisor")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
-    visits = db.scalars(select(Visit).order_by(desc(Visit.arrival_at))).all()
+    visits = db.list(Visit, order="arrival_at", descending=True)
     rows: list[dict[str, Any]] = []
     q_search = search.strip().lower()
     for v in visits:
@@ -455,7 +460,7 @@ def list_patients(
 def get_patient_detail(
     visit_id: str,
     _: AuthenticatedUser = Depends(require_roles("nurse", "doctor", "admin", "supervisor")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
     visit = db.get(Visit, visit_id)
     if not visit:
@@ -463,8 +468,8 @@ def get_patient_detail(
     intakes = sorted(visit.intake_versions, key=lambda x: x.version_no)
     latest = intakes[-1]
     assert latest.decision is not None
-    decision_card = reconstruct_decision_response(db, visit, latest, latest.decision)
-    audits = db.scalars(select(AuditEvent).where(AuditEvent.token_id == visit.token_id).order_by(AuditEvent.at.asc())).all()
+    decision_card = reconstruct_decision_response(visit, latest, latest.decision)
+    audits = sorted(db.list(AuditEvent, equal=("token_id", visit.token_id)), key=lambda event: event.at)
     return {
         "visit_id": visit.id,
         "token_id": visit.token_id,
@@ -503,10 +508,10 @@ def get_patient_detail(
 @router.get("/rules")
 def get_rules(
     _: AuthenticatedUser = Depends(require_roles("admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
     data, checksum = load_validated_rules()
-    firings = db.scalars(select(RuleFiring)).all()
+    firings = db.list(RuleFiring)
     counts: dict[str, int] = {}
     for f in firings:
         counts[f.rule_code] = counts.get(f.rule_code, 0) + 1
@@ -530,11 +535,11 @@ def get_rules(
 @router.get("/metrics")
 def get_metrics(
     user: AuthenticatedUser = Depends(require_roles("admin", "supervisor")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
-    visits = db.scalars(select(Visit)).all()
-    decisions = db.scalars(select(TriageDecision)).all()
-    queues = db.scalars(select(QueueEntry)).all()
+    visits = db.list(Visit)
+    decisions = db.list(TriageDecision)
+    queues = db.list(QueueEntry)
     now = datetime.now(timezone.utc)
 
     waiting_waits = []
@@ -549,7 +554,7 @@ def get_metrics(
         dept_counts[d.department_primary] = dept_counts.get(d.department_primary, 0) + 1
 
     rule_counts: dict[str, int] = {}
-    for rf in db.scalars(select(RuleFiring)).all():
+    for rf in db.list(RuleFiring):
         rule_counts[rf.rule_code] = rule_counts.get(rf.rule_code, 0) + 1
 
     avg_latency = round(sum(d.latency_ms for d in decisions) / len(decisions), 1) if decisions else 0.0
@@ -623,25 +628,32 @@ def get_audit_logs(
     event_type: str | None = Query(default=None),
     role: str | None = Query(default=None),
     token_id: str | None = Query(default=None),
-    limit: int = Query(default=100, le=500),
+    limit: int = Query(default=100, ge=1, le=500),
     _: AuthenticatedUser = Depends(require_roles("admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
-    stmt = select(AuditEvent).order_by(desc(AuditEvent.at)).limit(limit)
+    equal = None
     if event_type and event_type != "all":
-        stmt = stmt.where(AuditEvent.event_type == event_type)
-    if role and role != "all":
-        stmt = stmt.where(AuditEvent.actor_role == role)
-    if token_id:
-        stmt = stmt.where(AuditEvent.token_id.ilike(f"%{token_id.strip()}%"))
-
-    events = db.scalars(stmt).all()
+        equal = ("event_type", event_type)
+    elif role and role != "all":
+        equal = ("actor_role", role)
+    if not equal and not token_id:
+        candidates = db.list(AuditEvent, order="at", descending=True, limit=limit)
+    else:
+        candidates = db.list(AuditEvent, equal=equal)
+    events = [
+        event for event in candidates
+        if (not role or role == "all" or event.actor_role == role)
+        and (not token_id or token_id.strip().casefold() in (event.token_id or "").casefold())
+    ]
+    events = sorted(events, key=lambda event: event.at, reverse=True)[:limit]
     return {
         "items": [
             {
                 "id": e.id,
                 "at": e.at,
                 "actor_name": e.actor_name,
+                "actor_user_id": e.actor_user_id,
                 "actor_role": e.actor_role,
                 "event_type": e.event_type,
                 "entity_type": e.entity_type,
@@ -659,9 +671,9 @@ def get_audit_logs(
 @router.get("/overrides")
 def list_overrides(
     _: AuthenticatedUser = Depends(require_roles("admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
-    ovs = db.scalars(select(Override).order_by(desc(Override.created_at))).all()
+    ovs = db.list(Override, order="created_at", descending=True)
     return {
         "items": [
             {
@@ -686,9 +698,9 @@ def list_overrides(
 @router.get("/abstentions")
 def list_abstentions(
     _: AuthenticatedUser = Depends(require_roles("admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
-    absts = db.scalars(select(Abstention).order_by(desc(Abstention.created_at))).all()
+    absts = db.list(Abstention, order="created_at", descending=True)
     return {
         "items": [
             {
@@ -709,9 +721,9 @@ def list_abstentions(
 @router.get("/exports/overrides.csv")
 def export_overrides_csv(
     _: AuthenticatedUser = Depends(require_roles("admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
-    ovs = db.scalars(select(Override).order_by(desc(Override.created_at))).all()
+    ovs = db.list(Override, order="created_at", descending=True)
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["override_id", "token_id", "from_level", "to_level", "direction", "reason_code", "reason_text", "overridden_below_rule", "actor_name", "created_at"])
@@ -735,9 +747,9 @@ def export_overrides_csv(
 @router.get("/exports/abstentions.csv")
 def export_abstentions_csv(
     _: AuthenticatedUser = Depends(require_roles("admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
-    absts = db.scalars(select(Abstention).order_by(desc(Abstention.created_at))).all()
+    absts = db.list(Abstention, order="created_at", descending=True)
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["abstention_id", "token_id", "reasons", "resolution", "resolved_by", "created_at"])
@@ -758,19 +770,19 @@ def export_abstentions_csv(
 def replay_decision(
     decision_id: str,
     _: AuthenticatedUser = Depends(require_roles("nurse", "doctor", "admin", "supervisor")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
     decision = db.get(TriageDecision, decision_id)
     if not decision:
         raise HTTPException(status_code=404, detail={"code": "DECISION_NOT_FOUND", "message": "Decision not found"})
     intake = decision.intake_version
-    return reconstruct_decision_response(db, intake.visit, intake, decision)
+    return reconstruct_decision_response(intake.visit, intake, decision)
 
 
 @router.get("/calibration")
 def get_calibration(
     _: AuthenticatedUser = Depends(require_roles("admin")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
     metrics = get_metrics(user=AuthenticatedUser(id="admin", username="admin", email="", display_name="Admin", department="", role="admin"), db=db)
     ml = metrics["ml_evaluation"] or {}
@@ -784,10 +796,10 @@ def get_calibration(
 @router.get("/handover")
 def get_shift_handover(
     _: AuthenticatedUser = Depends(require_roles("nurse", "doctor", "admin", "supervisor")),
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
 ):
     q_data = get_queue(include_done=False, db=db)
-    ovs = db.scalars(select(Override).where(Override.needs_review == True)).all()  # noqa: E712
+    ovs = db.list(Override, equal=("needs_review", True))
     return {
         "queue_health": q_data["health"],
         "pending_review_overrides": len(ovs),
@@ -797,42 +809,42 @@ def get_shift_handover(
 
 
 @router.get("/waiting-room")
-def get_waiting_room_display(db: Session = Depends(get_db)):
+def get_waiting_room_display(db: Store = Depends(get_db)):
     """Public-safe token display (no PHI, no complaints — only token, priority band, dept, status)."""
-    entries = db.scalars(
-        select(QueueEntry)
-        .where(QueueEntry.status != "done")
-        .order_by(QueueEntry.effective_priority.asc(), QueueEntry.enqueued_at.asc())
-    ).all()
+    entries = _ordered_queue(db)
     return {
         "tokens": [
             {
                 "token_id": e.visit.token_id,
                 "level": e.clinical_level,
                 "status": e.status,
-                "department": sorted(e.visit.intake_versions, key=lambda x: x.version_no)[-1].decision.department_primary,
+                "department": db.get(TriageDecision, e.decision_id).department_primary,
             }
             for e in entries
-            if e.visit.intake_versions and sorted(e.visit.intake_versions, key=lambda x: x.version_no)[-1].decision
         ]
     }
 
 
 @router.post("/simulations")
+@atomic
 def create_simulation(
     num_patients: int = 200,
     num_doctors: int = 2,
     _: AuthenticatedUser = Depends(require_roles("admin")),
+    db: Store = Depends(get_db),
 ):
-    return run_queue_simulation(num_patients=num_patients, num_doctors=num_doctors)
+    result = run_queue_simulation(num_patients=num_patients, num_doctors=num_doctors)
+    db.create(SimulationResult(id=result["simulation_id"], result_json=json.dumps(result)))
+    return result
 
 
 @router.get("/simulations/{sim_id}")
 def get_simulation(
     sim_id: str,
     _: AuthenticatedUser = Depends(require_roles("admin")),
+    db: Store = Depends(get_db),
 ):
-    sim = SIMULATION_STORE.get(sim_id)
+    sim = db.get(SimulationResult, sim_id)
     if not sim:
         raise HTTPException(status_code=404, detail={"code": "SIMULATION_NOT_FOUND", "message": "Simulation not found"})
-    return sim
+    return json.loads(sim.result_json)

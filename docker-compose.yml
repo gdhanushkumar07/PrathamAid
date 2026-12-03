@@ -1,30 +1,27 @@
 services:
-  db:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: prathamaid
-      POSTGRES_PASSWORD: prathamaid_dev_password
-      POSTGRES_DB: prathamaid
+  firestore:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command: gcloud emulators firestore start --host-port=0.0.0.0:8080 --project=demo-prathamaid --quiet
     ports:
-      - "5432:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
+      - "127.0.0.1:8080:8080"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U prathamaid"]
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/"]
       interval: 5s
-      timeout: 5s
-      retries: 5
+      timeout: 3s
+      retries: 15
 
   api:
     build:
       context: .
       dockerfile: backend/Dockerfile
     environment:
-      DATABASE_URL: postgresql+psycopg://prathamaid:prathamaid_dev_password@db:5432/prathamaid
+      FIRESTORE_PROJECT: demo-prathamaid
+      FIRESTORE_EMULATOR_HOST: firestore:8080
+      SEED_DEMO_DATA: "true"
     ports:
       - "8000:8000"
     depends_on:
-      db:
+      firestore:
         condition: service_healthy
 
   web:
@@ -39,6 +36,3 @@ services:
       - "3000:3000"
     depends_on:
       - api
-
-volumes:
-  pgdata:

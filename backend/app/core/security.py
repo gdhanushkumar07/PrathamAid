@@ -7,10 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Cookie, Depends, Header, HTTPException, status
-from sqlalchemy import select
-from sqlalchemy.orm import Session
 
-from app.db.database import get_db
+from app.db.database import Store, get_db
 from app.db.models import User, UserSession
 
 SESSION_COOKIE_NAME = "prathamaid_session"
@@ -49,18 +47,18 @@ def hash_session_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-def create_user_session(db: Session, user: User, remember_me: bool = False) -> tuple[str, datetime]:
+def create_user_session(db: Store, user: User, remember_me: bool = False) -> tuple[str, datetime]:
     raw_token = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     expires_at = now + (timedelta(days=SESSION_REMEMBER_DAYS) if remember_me else timedelta(hours=SESSION_TTL_HOURS))
     sess = UserSession(
+        id=hash_session_token(raw_token),
         token_hash=hash_session_token(raw_token),
         user_id=user.id,
         started_at=now,
         expires_at=expires_at,
     )
-    db.add(sess)
-    db.commit()
+    db.create(sess)
     return raw_token, expires_at
 
 
@@ -74,7 +72,7 @@ def _extract_token(
 
 
 def get_current_user(
-    db: Session = Depends(get_db),
+    db: Store = Depends(get_db),
     prathamaid_session: str | None = Cookie(default=None),
     authorization: str | None = Header(default=None),
 ) -> AuthenticatedUser:
@@ -86,7 +84,7 @@ def get_current_user(
         )
 
     token_h = hash_session_token(raw_token)
-    sess = db.scalar(select(UserSession).where(UserSession.token_hash == token_h))
+    sess = db.get(UserSession, token_h)
     if not sess or sess.ended_at is not None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

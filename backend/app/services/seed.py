@@ -2,17 +2,16 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import os
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
-from app.db.models import Role, User, Visit
+from app.db.database import Store
+from app.db.models import Role, User
 from app.schemas.triage import TriageIntakeRequest
 from app.services.triage_pipeline import execute_triage_pipeline
 
 
-def seed_users_and_roles_if_empty(db: Session) -> None:
-    if (db.scalar(select(func.count(Role.id))) or 0) > 0:
+def seed_users_and_roles_if_empty(db: Store) -> None:
+    if db.state("demo_users").get("seeded"):
         return
 
     roles_data = [
@@ -24,9 +23,8 @@ def seed_users_and_roles_if_empty(db: Session) -> None:
     role_map: dict[str, Role] = {}
     for name, desc in roles_data:
         r = Role(name=name, description=desc)
-        db.add(r)
+        db.create(r)
         role_map[name] = r
-    db.flush()
 
     demo_users = [
         ("nurse", "nurse@prathamaid.org", "Nurse Priya K.", "OPD Triage Desk 1", os.getenv("DEMO_NURSE_PASSWORD", "Nurse@123"), "nurse"),
@@ -35,7 +33,7 @@ def seed_users_and_roles_if_empty(db: Session) -> None:
         ("supervisor", "supervisor@prathamaid.org", "Shift Supervisor", "OPD Operations", os.getenv("DEMO_SUPERVISOR_PASSWORD", "Supervisor@123"), "supervisor"),
     ]
     for username, email, display_name, dept, pwd, role_name in demo_users:
-        db.add(
+        db.create(
             User(
                 username=username,
                 email=email,
@@ -46,13 +44,13 @@ def seed_users_and_roles_if_empty(db: Session) -> None:
                 is_active=True,
             )
         )
-    db.commit()
+
+    db.set_state("demo_users", {"seeded": True})
 
 
-def seed_demo_data_if_empty(db: Session) -> None:
-    seed_users_and_roles_if_empty(db)
-    count = db.scalar(select(func.count(Visit.id))) or 0
-    if count > 0:
+def seed_demo_data_if_empty(db: Store) -> None:
+    db.run(seed_users_and_roles_if_empty)
+    if db.state("demo_visits").get("seeded"):
         return
 
     now = datetime.now(timezone.utc)
@@ -173,9 +171,7 @@ def seed_demo_data_if_empty(db: Session) -> None:
     ]
 
     for idx, (req, arrival_at) in enumerate(demo_cases):
-        execute_triage_pipeline(
-            db,
-            req,
-            idempotency_key=f"demo-seed-{idx + 1}",
-            arrival_at_override=arrival_at,
-        )
+        db.run(lambda tx: execute_triage_pipeline(
+            tx, req, idempotency_key=f"demo-seed-{idx + 1}", arrival_at_override=arrival_at
+        ))
+    db.run(lambda tx: tx.set_state("demo_visits", {"seeded": True}))

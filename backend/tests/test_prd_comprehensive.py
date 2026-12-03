@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import random
 import sys
 import time
@@ -11,7 +10,6 @@ from fastapi.testclient import TestClient
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
-os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
 from app.domain.arbiter.arbiter import arbitrate_decision  # noqa: E402
 from app.domain.model.predictor import run_model_inference  # noqa: E402
@@ -126,7 +124,7 @@ def test_property_upward_only_escalation():
             assert arb.final_level <= rule_min, f"Upward-only violated: final={arb.final_level} > rule={rule_min}"
 
 
-def test_degraded_mode_remeasure_replay_concurrency_and_load():
+def test_degraded_mode_remeasure_replay_concurrency_and_load(firestore_emulator):
     with TestClient(app) as client:
         nurse_hdr = _login(client, "nurse@prathamaid.org", "Nurse@123")
         doc_hdr = _login(client, "doctor@prathamaid.org", "Doctor@123")
@@ -189,7 +187,21 @@ def test_degraded_mode_remeasure_replay_concurrency_and_load():
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(_call_one, range(4)))
         claimed_ids = [r.json()["visit_id"] for r in results if r.status_code == 200]
+        assert len(claimed_ids) == 4, [r.text for r in results]
         assert len(claimed_ids) == len(set(claimed_ids)), "Duplicate patient claim detected!"
+
+        # Retried concurrent submissions return the original committed card.
+        def submit_same_intake(_):
+            return client.post(
+                "/api/v1/triage",
+                headers={**nurse_hdr, "Idempotency-Key": "concurrent-intake"},
+                json={"age_years": 31, "chief_complaint": "Routine synthetic intake"},
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            duplicates = list(pool.map(submit_same_intake, range(2)))
+        assert all(response.status_code == 200 for response in duplicates)
+        assert duplicates[0].json() == duplicates[1].json()
 
         # 6. Simulation & Handover & Waiting Room
         sim = client.post("/api/v1/simulations?num_patients=200&num_doctors=2", headers=admin_hdr)
