@@ -24,7 +24,7 @@ async def lifespan(_: FastAPI):
     if settings.seed_demo_data:
         try:
             await run_in_threadpool(lambda: seed_demo_data_if_empty(get_db()))
-        except (DefaultCredentialsError, GoogleAPICallError) as exc:
+        except Exception as exc:
             print(f"[WARNING] Startup Firestore seeding skipped: {exc}")
     yield
 
