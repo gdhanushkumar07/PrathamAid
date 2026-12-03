@@ -21,6 +21,7 @@ class Settings(BaseSettings):
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "http://localhost:5173",
+        "https://pratham-aid.vercel.app",
     ]
     model_artifact_dir: Path = PROJECT_ROOT / "ml" / "artifacts"
     rules_path: Path = PROJECT_ROOT / "rules" / "v1" / "rules.yaml"
