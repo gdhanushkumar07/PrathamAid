@@ -6,9 +6,9 @@ from typing import Any
 import yaml
 from pydantic_settings import BaseSettings
 
-# Resolve project root (tanstack-start-dashboard/)
+# Resolve project root: in Docker /app contains rules/ directly; locally rules/ is in parent of backend/
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-PROJECT_ROOT = BACKEND_DIR.parent
+PROJECT_ROOT = BACKEND_DIR if (BACKEND_DIR / "rules").exists() else BACKEND_DIR.parent
 
 
 class Settings(BaseSettings):
