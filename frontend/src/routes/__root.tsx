@@ -9,6 +9,7 @@ import { createServerFn } from '@tanstack/react-start';
 import { NuqsAdapter } from 'nuqs/adapters/tanstack-router';
 
 import { Toaster } from '@/components/ui/sonner';
+import { StoryModeGuide } from '@/components/clinical/story-mode-guide';
 import { ActiveThemeProvider } from '@/components/themes/active-theme';
 import ThemeProvider from '@/components/themes/theme-provider';
 import { DEFAULT_THEME } from '@/components/themes/theme.config';
@@ -80,6 +81,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
         >
           <ActiveThemeProvider initialTheme={activeTheme}>
             <Toaster />
+            <StoryModeGuide />
             {/* URL state for nuqs hooks (DiceUI's useDataTable). */}
             <NuqsAdapter>{children}</NuqsAdapter>
           </ActiveThemeProvider>

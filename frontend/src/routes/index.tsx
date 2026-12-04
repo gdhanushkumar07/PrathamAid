@@ -12,6 +12,7 @@ import { Icons } from '@/components/icons';
 import { siteConfig } from '@/config/site';
 import { InteractiveGridPattern } from '@/features/auth/components/interactive-grid';
 import { cn } from '@/lib/utils';
+import { useStoryModeStore } from '@/stores/story-mode-store';
 
 export const Route = createFileRoute('/')({
   head: () => ({
@@ -95,6 +96,15 @@ const TECH_STACK = [
 ] as const;
 
 function HomePage() {
+  const startStory = useStoryModeStore((s) => s.startStory);
+
+  const handleStartStory = () => {
+    startStory();
+    setTimeout(() => {
+      document.getElementById('problem')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  };
+
   return (
     <div className='relative flex min-h-screen flex-col bg-background text-foreground'>
       {/* Top Navigation */}
@@ -135,6 +145,10 @@ function HomePage() {
             </a>
             <Button render={<Link to='/about' />} variant='ghost' size='sm'>
               About
+            </Button>
+            <Button type='button' variant='outline' size='sm' onClick={handleStartStory}>
+              <Icons.sparkles className='mr-1.5 size-3.5 text-sidebar-primary' />
+              Story Mode
             </Button>
             <Button render={<Link to='/dashboard' />} size='sm'>
               Launch PrathamAid
