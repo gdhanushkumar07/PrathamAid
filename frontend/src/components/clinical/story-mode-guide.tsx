@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useLocation, useRouter } from '@tanstack/react-router';
+import { useServerFn } from '@tanstack/react-start';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -11,12 +13,26 @@ import {
   CardTitle
 } from '@/components/ui/card';
 import { Icons } from '@/components/icons';
+import { authKeys } from '@/features/auth/api/queries';
+import { demoLogin } from '@/features/auth/api/service';
+import type { SessionUser, UserRole } from '@/features/auth/api/types';
 import { STORY_STEPS, useStoryModeStore } from '@/stores/story-mode-store';
+
+const STEP_REQUIRED_ROLE: Partial<Record<string, UserRole>> = {
+  triage: 'nurse',
+  queue: 'doctor',
+  analytics: 'admin',
+  audit: 'admin'
+};
 
 export function StoryModeGuide() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { pathname } = useLocation();
+  const demoLoginFn = useServerFn(demoLogin);
+
   const [hydrated, setHydrated] = useState(false);
+  const [navigating, setNavigating] = useState(false);
 
   const {
     active,
@@ -35,17 +51,37 @@ export function StoryModeGuide() {
 
   const currentStep = STORY_STEPS[stepIndex] ?? STORY_STEPS[0];
 
+  const ensureRoleForStep = async (stepId: string) => {
+    const requiredRole = STEP_REQUIRED_ROLE[stepId];
+    if (!requiredRole) return;
+
+    const cachedUser = queryClient.getQueryData<SessionUser | null>(authKeys.user);
+    if (cachedUser?.role === requiredRole) return;
+
+    const result = await demoLoginFn({ data: { role: requiredRole } });
+    if (result.user) {
+      queryClient.setQueryData(authKeys.user, result.user);
+      await router.invalidate();
+    }
+  };
+
   const navigateToStep = async (idx: number) => {
     const target = STORY_STEPS[idx];
     if (!target) return;
 
-    if (pathname !== target.route) {
-      await router.navigate({ to: target.route as any });
-    }
-    if (target.hash) {
-      setTimeout(() => {
-        document.getElementById(target.hash!)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 120);
+    setNavigating(true);
+    try {
+      await ensureRoleForStep(target.id);
+      if (pathname !== target.route) {
+        await router.navigate({ to: target.route as any });
+      }
+      if (target.hash) {
+        setTimeout(() => {
+          document.getElementById(target.hash!)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 120);
+      }
+    } finally {
+      setNavigating(false);
     }
   };
 
@@ -157,7 +193,7 @@ export function StoryModeGuide() {
           <Button
             size='sm'
             variant='outline'
-            disabled={stepIndex === 0}
+            disabled={stepIndex === 0 || navigating}
             onClick={handlePrev}
           >
             <Icons.chevronLeft className='mr-1 size-3.5' />
@@ -168,14 +204,24 @@ export function StoryModeGuide() {
               <Button
                 size='sm'
                 variant='secondary'
+                disabled={navigating}
                 onClick={() => navigateToStep(stepIndex)}
               >
                 Go to step
               </Button>
             )}
-            <Button size='sm' onClick={handleNext}>
-              {stepIndex === STORY_STEPS.length - 1 ? 'Finish Tour' : 'Next'}
-              <Icons.arrowRight className='ml-1.5 size-3.5' />
+            <Button size='sm' disabled={navigating} onClick={handleNext}>
+              {navigating ? (
+                <>
+                  <Icons.spinner className='mr-1.5 size-3.5 animate-spin' />
+                  Loading...
+                </>
+              ) : (
+                <>
+                  {stepIndex === STORY_STEPS.length - 1 ? 'Finish Tour' : 'Next'}
+                  <Icons.arrowRight className='ml-1.5 size-3.5' />
+                </>
+              )}
             </Button>
           </div>
         </CardFooter>
