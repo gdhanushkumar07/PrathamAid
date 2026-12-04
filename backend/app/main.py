@@ -83,12 +83,17 @@ async def firestore_error_handler(request: Request, exc: Exception):
 app.include_router(v1_router, prefix=settings.api_prefix)
 
 
-@app.get("/healthz")
+@app.api_route("/", methods=["GET", "HEAD"])
+def root():
+    return {"status": "ok", "service": settings.app_name, "version": settings.app_version}
+
+
+@app.api_route("/healthz", methods=["GET", "HEAD"])
 def healthz():
     return {"status": "ok", "service": settings.app_name, "version": settings.app_version}
 
 
-@app.get("/readyz")
+@app.api_route("/readyz", methods=["GET", "HEAD"])
 def readyz():
     get_db().state("audit")
     data, checksum = load_validated_rules()
