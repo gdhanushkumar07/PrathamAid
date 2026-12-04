@@ -26,3 +26,10 @@ ml/artifacts/*.pkl
 .env.*.local
 .DS_Store
 *.log
+
+# Presentations, local docs, and scratch folders
+*.pptx
+prathamaid_architecture.png
+PRD.md
+docs/
+tanstack-start-dashboard/

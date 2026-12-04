@@ -1,8 +1,28 @@
 # PrathamAid — Intelligent OPD Triage & Hospital Queue Management (HC-01)
 
-> **Smarter Triage. Safer Care. Faster Decisions.**
+> **Smarter Triage. Safer Care. Faster Decisions.**  
+> **MLRIT ZENITH 2K26 · Healthcare Track (HC-01) · Team Ctrl+Alt+Defeat (CBIT)**
 
-PrathamAid is a safety-first clinical decision-support platform built for high-volume government hospital OPDs (~800 walk-ins/day, 2 doctors), ensuring critical emergencies never wait behind routine cases.
+- **Live Web App (Vercel):** https://pratham-aid.vercel.app/
+- **Live Backend API (Render):** https://prathamaid-1.onrender.com (`/healthz`, `/readyz`, `/docs`)
+
+---
+
+## Problem Statement
+
+An overloaded government hospital OPD receives roughly **800 walk-in patients daily** with only **2 doctors**. Under traditional first-come-first-served (FCFS) queues and ~30-second manual assessments, life-threatening emergencies (chest pain, hypoxia, stroke, obstetric danger) can wait behind dozens of mild cases.
+
+## How PrathamAid Solves It
+
+PrathamAid separates deterministic clinical safety from probabilistic ML scoring:
+
+1. **60-Second Nurse Intake & Data Quality Gate** — Captures vitals and free-text complaints in English, Hindi (Devanagari), Telugu, and transliteration. Missing vitals stay unmeasured (never silently zeroed); impossible values (`BP = 0`, `SpO2 < 50`, `SBP <= DBP`) and `°C / °F` ambiguities trigger immediate warnings and re-measurement.
+2. **Multilingual Red-Flag Detector** — Combines a versioned multilingual lexicon (`lexicon/v1/red_flags.yaml`) with learned paraphrase patterns and conservative negation handling (ambiguous negation still fires).
+3. **Independent YAML Safety Engine** — Declarative, JSON-Schema-validated escalation rules (`rules/v1/rules.yaml`) that can only **raise** urgency and continue running even if the ML service is down.
+4. **Cost-Sensitive ML + Safety Arbiter** — 3-head scoring (triage level, department, emergency probability) using a **20x asymmetric emergency miss cost** (`config/cost_matrix.yaml`). When vitals are invalid or confidence is low, the arbiter **abstains** and holds the patient at **Level 2** for immediate nurse reassessment.
+5. **Prioritized Doctor Queue & Immutable Audit** — Live Server-Sent Events (SSE) queue ordered by acuity (`L1 → L5`) then arrival time, atomic `call-next` locking (no double-claims), non-clinical queue ageing for `L3–L5`, and hash-chained audit logs.
+
+---
 
 ## Repository Structure
 
@@ -10,47 +30,61 @@ PrathamAid is a safety-first clinical decision-support platform built for high-v
 PrathamAid/
 ├── frontend/          # TanStack Start + React 19 + TypeScript + Tailwind v4 UI
 ├── backend/           # Python 3.12 + FastAPI + Pydantic v2 + Firestore + SSE
-├── ml/                # Phase 0 audit, feature pipeline, 3-head training & evaluation adapter
+├── ml/                # Phase 0 audit, char n-gram TF-IDF features, 3-head training & evaluate.py adapter
 ├── rules/             # Declarative YAML safety escalation rules + JSON Schema
-├── lexicon/           # Multilingual red-flag & negation lexicons (EN / HI / TE / translit)
-├── config/            # Asymmetric cost matrix (20x miss penalty) & operational thresholds
-├── docker-compose.yml # Full stack (Firestore emulator + FastAPI + Frontend)
-└── PRD.md             # Product Requirements Document
+├── lexicon/           # Multilingual red-flag & negation YAML lexicons
+├── config/            # Asymmetric cost matrix & operational thresholds
+├── docker-compose.yml # Local multi-service container setup
+└── README.md
 ```
+
+---
+
+## Demo Accounts & Role-Based Access
+
+All routes and API endpoints enforce server-validated sessions and role permissions:
+
+| User | Email / Username | Password | Role | Default Workspace |
+|---|---|---|---|---|
+| **Nurse Priya K.** | `nurse@prathamaid.org` / `nurse` | `Nurse@123` | `nurse` | `/dashboard/triage` |
+| **Dr. Arjun** | `doctor@prathamaid.org` / `doctor` | `Doctor@123` | `doctor` | `/dashboard/queue` |
+| **Admin** | `admin@prathamaid.org` / `admin` | `Admin@123` | `admin` | `/dashboard/overview` |
+| **Shift Supervisor** | `supervisor@prathamaid.org` / `supervisor` | `Supervisor@123` | `supervisor` | `/dashboard/overview` (read-only) |
+
+*(One-click **Demo Access** shortcuts are available on `/login`, and **Story Mode** provides an interactive 7-step guided tour.)*
+
+---
 
 ## Running Locally
 
-Run the frontend, API, and local Firestore emulator from the repository root.
-
+### 1. Backend (`backend/`)
 ```bash
-docker compose up --build
+cd backend
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+# Set FIRESTORE_PROJECT and GOOGLE_APPLICATION_CREDENTIALS (or FIRESTORE_EMULATOR_HOST for local emulator)
+uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open `http://localhost:3000`. The API is at `http://localhost:8000/api/v1` and its readiness check is at `http://localhost:8000/readyz`. The Compose emulator stores data in memory and starts fresh when its process restarts.
+### 2. Frontend (`frontend/`)
+```bash
+cd frontend
+npm install
+npm run dev
+```
+Open `http://localhost:3000`.
 
-To run the API directly on Windows PowerShell, start Firestore with `docker compose up -d firestore` or start the [Google Cloud Firestore emulator](https://docs.cloud.google.com/firestore/native/docs/emulator) on port 8080. Then run these commands from the repository root.
+### 3. Tests & Verification
+```bash
+# Backend safety, rules, and API tests
+cd backend && .venv/bin/pytest -v
 
-```powershell
-python -m pip install -r backend/requirements.txt
-$env:FIRESTORE_PROJECT = "demo-prathamaid"
-$env:FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080"
-$env:SEED_DEMO_DATA = "true"
-python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+# Frontend production build & TypeScript check
+cd frontend && npm run build
 ```
 
-For a hosted synthetic demo, create a Native mode Firestore database with the default database ID. Set `FIRESTORE_PROJECT` and configure [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials) for the backend service identity. Remove `FIRESTORE_EMULATOR_HOST` and configure the `DEMO_*_PASSWORD` values before explicitly enabling `SEED_DEMO_DATA` in a dedicated demo project. The frontend connects through the API. Legacy SQLite and PostgreSQL records require a separate migration.
+---
 
-### Backend tests
+## Clinical Safety & Data Statement
 
-With the emulator running and `FIRESTORE_EMULATOR_HOST` set, run `python -m pytest backend/tests -v` from the repository root. The API tests use isolated emulator project IDs.
-
-## Demo Accounts (Hackathon Presentation)
-
-| User | Email / Username | Password | Role | Default Landing |
-|---|---|---|---|---|
-| Nurse Priya K. | `nurse@prathamaid.org` / `nurse` | `Nurse@123` | `nurse` | `/dashboard/triage` |
-| Dr. Arjun | `doctor@prathamaid.org` / `doctor` | `Doctor@123` | `doctor` | `/dashboard/queue` |
-| Admin | `admin@prathamaid.org` / `admin` | `Admin@123` | `admin` | `/dashboard/overview` |
-| Shift Supervisor | `supervisor@prathamaid.org` / `supervisor` | `Supervisor@123` | `supervisor` | `/dashboard/overview` |
-
-> Use synthetic data only. A clinician makes the final decision. The demo uses application-level append-only audit writes. Restrict cloud database access to the backend service identity.
+This system is a **clinical decision-support prototype** using synthetic data only—no real patient PHI is stored. Example rule thresholds in `rules/v1/rules.yaml` are marked `verified: false` (provisional) until confirmed against the official HC-01 domain primer. When the system cannot assess safely, it abstains and routes the patient to a nurse for immediate reassessment.
